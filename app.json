@@ -1,0 +1,34 @@
+{
+  "expo": {
+    "name":   "FakeCall Shield",
+    "slug":   "fake-call-shield",
+    "version":"1.0.0",
+    "scheme": "fakecallshield",
+    "orientation": "portrait",
+    "userInterfaceStyle": "dark",
+    "splash": {
+      "backgroundColor": "#0A0E1A"
+    },
+    "android": {
+      "adaptiveIcon": { "backgroundColor": "#0A0E1A" },
+      "permissions": ["RECORD_AUDIO", "READ_CALL_LOG", "VIBRATE", "READ_CONTACTS", "READ_PHONE_STATE"],
+      "package": "com.fakecallshield.app"
+    },
+    "ios": {
+      "bundleIdentifier": "com.fakecallshield.app",
+      "infoPlist": {
+        "NSMicrophoneUsageDescription": "FakeCall Shield analyzes voice audio entirely on-device to detect spoofed calls. Audio never leaves your phone.",
+        "NSContactsUsageDescription": "Optional: cross-reference caller ID with your contacts."
+      }
+    },
+    "plugins": [
+      "expo-router",
+      "expo-av",
+      "expo-contacts",
+      "./plugins/withCallScreening"
+    ],
+    "experiments": {
+      "typedRoutes": true
+    }
+  }
+}

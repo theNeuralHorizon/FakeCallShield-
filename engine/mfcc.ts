@@ -154,13 +154,18 @@ export function extractSpectral(signal: Float32Array): number[][] {
   const freqs = Array.from({length: N_FFT/2+1}, (_, k) => k * SAMPLE_RATE / N_FFT);
   const nFrames = Math.floor((sig.length - WIN_LENGTH) / HOP_LENGTH) + 1;
   const specs: number[][] = [];
+  // Hamming window for ZCR/RMS (matches Python features.py line 155-156)
+  const hammingWin = Array.from({length: WIN_LENGTH},
+    (_, i) => 0.54 - 0.46 * Math.cos(2 * Math.PI * i / (WIN_LENGTH - 1)));
+  // Previous frame power for spectral flux (matches Python features.py line 164)
+  let prevPower: number[] | null = null;
 
   for (let fr = 0; fr < nFrames; fr++) {
     const start = fr * HOP_LENGTH;
     const re = new Float64Array(N_FFT);
     const im = new Float64Array(N_FFT);
     for (let i = 0; i < WIN_LENGTH && start+i < sig.length; i++)
-      re[i] = sig[start + i];
+      re[i] = sig[start + i] * hammingWin[i];
     fft(re, im);
     const power = Array.from({length: N_FFT/2+1},
       (_, k) => re[k]*re[k] + im[k]*im[k]);
@@ -169,20 +174,27 @@ export function extractSpectral(signal: Float32Array): number[][] {
     const spread = Math.sqrt(
       power.reduce((s,p,k) => s + p*(freqs[k]-centroid)**2, 0) / total
     );
+    // Spectral flux: RMS of frame-to-frame power differences
+    const flux = prevPower
+      ? Math.sqrt(power.reduce((s, p, k) => s + (p - prevPower![k]) ** 2, 0))
+      : 0;
+    prevPower = [...power];
+    // Rolloff
     let cumsum = 0, rolloff = freqs[freqs.length-1];
     const thresh = 0.85 * total;
     for (let k = 0; k < power.length; k++) {
       cumsum += power[k];
       if (cumsum >= thresh) { rolloff = freqs[k]; break; }
     }
-    const frame = Array.from({length: WIN_LENGTH},
-      (_, i) => start+i < sig.length ? sig[start+i] : 0);
+    // ZCR and RMS on Hamming-windowed frames (matches Python features.py lines 168-170)
+    const wFrame = Array.from({length: WIN_LENGTH},
+      (_, i) => (start+i < sig.length ? sig[start+i] : 0) * hammingWin[i]);
     let zcr = 0;
-    for (let i = 1; i < frame.length; i++)
-      if (Math.sign(frame[i]) !== Math.sign(frame[i-1])) zcr++;
+    for (let i = 1; i < wFrame.length; i++)
+      if (Math.sign(wFrame[i]) !== Math.sign(wFrame[i-1])) zcr++;
     zcr /= (WIN_LENGTH - 1);
-    const rms = Math.sqrt(frame.reduce((s,x) => s+x*x, 0) / frame.length);
-    specs.push([centroid, spread, 0, rolloff, zcr, rms]);
+    const rms = Math.sqrt(wFrame.reduce((s,x) => s+x*x, 0) / wFrame.length);
+    specs.push([centroid, spread, flux, rolloff, zcr, rms]);
   }
   return specs;
 }
@@ -452,15 +464,21 @@ function computeSpectralSmoothness(signal: Float32Array): number {
 
   for (let k = 0; k <= N_FFT / 2; k++) avgSpectrum[k] /= nFrames;
 
-  // Smoothness = inverse of spectral derivative variance
-  let diffVar = 0;
-  for (let k = 1; k <= N_FFT / 2; k++) {
+  // Smoothness = inverse of true variance of spectral derivative
+  // Must match Python: np.var(np.diff(avg_spectrum)) (features.py line 377)
+  const nDiff = N_FFT / 2;
+  let sumD = 0;
+  let sumD2 = 0;
+  for (let k = 1; k <= nDiff; k++) {
     const d = avgSpectrum[k] - avgSpectrum[k - 1];
-    diffVar += d * d;
+    sumD += d;
+    sumD2 += d * d;
   }
-  diffVar /= (N_FFT / 2);
+  const meanD = sumD / nDiff;
+  const variance = (sumD2 / nDiff) - (meanD * meanD);  // true variance
+  const smoothness = 1.0 / (variance + 1e-10);
 
-  return Math.log10(1.0 / (diffVar + 1e-10) + 1e-10);
+  return Math.log10(smoothness + 1e-10);
 }
 
 // ── Full 104-dim feature vector ────────────────────────────────────────────

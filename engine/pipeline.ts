@@ -36,7 +36,7 @@ function parseWav(buffer: ArrayBuffer): Float32Array {
   // Find "data" chunk (skip RIFF header search)
   let dataOffset = 44;  // standard WAV header
   // Try to find "data" marker more robustly
-  for (let i = 0; i < Math.min(100, buffer.byteLength - 4); i++) {
+  for (let i = 0; i < Math.min(8192, buffer.byteLength - 4); i++) {
     if (view.getUint8(i)     === 0x64 &&   // 'd'
         view.getUint8(i + 1) === 0x61 &&   // 'a'
         view.getUint8(i + 2) === 0x74 &&   // 't'

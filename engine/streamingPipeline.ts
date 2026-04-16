@@ -16,6 +16,9 @@ const { AudioCaptureModule } = NativeModules;
 const SAMPLE_RATE = 16000;
 const ROLLING_WINDOW = 5;  // Keep last 5 predictions for smoothing
 
+// Reusable decode buffer (resized if needed). Avoids per-chunk allocation.
+let decodeBuffer: Float32Array | null = null;
+
 export interface StreamingResult {
   current: InferenceResult;          // Latest single-chunk result
   rollingPFake: number;              // Rolling average of p_fake
@@ -39,21 +42,32 @@ let windowCount = 0;
 let callback: StreamingCallback | null = null;
 let emitterSubscription: { remove: () => void } | null = null;
 
-// ── Decode base64 PCM to Float32Array ───────────────────────────────────
+// ── Decode base64 PCM to Float32Array (reuses buffer, inline int16 LE) ──
 function decodeBase64PCM(base64: string, sampleCount: number): Float32Array {
   // Decode base64 to byte array
   const binaryString = atob(base64);
-  const bytes = new Uint8Array(binaryString.length);
-  for (let i = 0; i < binaryString.length; i++) {
-    bytes[i] = binaryString.charCodeAt(i);
-  }
+  const byteLen = binaryString.length;
+  const bytes = new Uint8Array(byteLen);
+  for (let i = 0; i < byteLen; i++) bytes[i] = binaryString.charCodeAt(i);
 
-  // Convert Int16 LE to Float32
-  const view = new DataView(bytes.buffer);
-  const signal = new Float32Array(sampleCount);
-  for (let i = 0; i < sampleCount && i * 2 + 1 < bytes.length; i++) {
-    signal[i] = view.getInt16(i * 2, true) / 32768.0;
+  // Reuse output buffer when possible (no GC churn between chunks)
+  if (decodeBuffer === null || decodeBuffer.length < sampleCount) {
+    decodeBuffer = new Float32Array(sampleCount);
   }
+  const signal = decodeBuffer.subarray(0, sampleCount);
+
+  // Inline Int16 LE → Float32 conversion (avoids DataView method call per sample)
+  const maxSamples = Math.min(sampleCount, Math.floor(byteLen / 2));
+  for (let i = 0; i < maxSamples; i++) {
+    const lo = bytes[i * 2];
+    const hi = bytes[i * 2 + 1];
+    // Sign-extend 16-bit little-endian
+    const s16 = ((hi << 8) | lo) << 16 >> 16;
+    signal[i] = s16 / 32768.0;
+  }
+  // Zero-pad any trailing samples
+  for (let i = maxSamples; i < sampleCount; i++) signal[i] = 0;
+
   return signal;
 }
 
@@ -76,16 +90,22 @@ function processChunk(audioData: string, sampleCount: number, source: string, ti
     const features = extractFeatureVector(signal);
     const result = runInference(features);
 
-    // Update rolling buffer
-    predictions.push(result);
-    if (predictions.length > ROLLING_WINDOW) {
-      predictions.shift();
+    // Update rolling buffer (circular: replace oldest entry instead of shift())
+    if (predictions.length < ROLLING_WINDOW) {
+      predictions.push(result);
+    } else {
+      predictions[windowCount % ROLLING_WINDOW] = result;
     }
     windowCount++;
 
-    // Compute rolling statistics
-    const rollingPFake = predictions.reduce((s, p) => s + p.p_fake, 0) / predictions.length;
-    const fakeWindowCount = predictions.filter(p => p.label === 'FAKE').length;
+    // Compute rolling statistics in a single pass (no reduce+filter)
+    let sumPFake = 0;
+    let fakeWindowCount = 0;
+    for (let i = 0; i < predictions.length; i++) {
+      sumPFake += predictions[i].p_fake;
+      if (predictions[i].label === 'FAKE') fakeWindowCount++;
+    }
+    const rollingPFake = sumPFake / predictions.length;
     const rollingLabel: 'REAL' | 'FAKE' = rollingPFake >= 0.5 ? 'FAKE' : 'REAL';
     const rollingConfidence = Math.max(rollingPFake, 1 - rollingPFake);
 

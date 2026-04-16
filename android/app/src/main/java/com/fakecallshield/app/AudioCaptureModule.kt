@@ -68,10 +68,18 @@ class AudioCaptureModule(reactContext: ReactApplicationContext) :
                 recorder.startRecording()
                 while (isCapturing) {
                     var totalRead = 0
+                    var aborted = false
                     while (totalRead < CHUNK_SAMPLES && isCapturing) {
                         val read = recorder.read(buffer, totalRead, CHUNK_SAMPLES - totalRead)
-                        if (read > 0) totalRead += read else if (read < 0) break
+                        if (read > 0) {
+                            totalRead += read
+                        } else {
+                            // Negative read = recorder was stopped externally; abort
+                            aborted = true
+                            break
+                        }
                     }
+                    if (aborted || !isCapturing) break
                     if (totalRead > 0 && isCapturing) {
                         val byteBuffer = ByteBuffer.allocate(totalRead * 2)
                         byteBuffer.order(ByteOrder.LITTLE_ENDIAN)
@@ -87,10 +95,10 @@ class AudioCaptureModule(reactContext: ReactApplicationContext) :
                         sendEvent("onAudioChunk", params)
                     }
                 }
-            } catch (e: Exception) { Log.e(TAG, "Capture error", e) }
+            } catch (e: Exception) { Log.d(TAG, "Capture ended: ${e.message}") }
             finally {
-                try { recorder.stop(); recorder.release() } catch (e: Exception) {}
-                audioRecord = null
+                try { recorder.stop() } catch (e: Exception) {}
+                try { recorder.release() } catch (e: Exception) {}
             }
         }, "AudioCapture")
         captureThread?.start()
@@ -100,8 +108,21 @@ class AudioCaptureModule(reactContext: ReactApplicationContext) :
     @ReactMethod
     fun stopCapture(promise: Promise) {
         isCapturing = false
-        captureThread?.join(2000)
+        // Force-stop the recorder to unblock any pending read() call.
+        // Without this, AudioRecord.read() may block until the next 3-second
+        // chunk completes, delaying or freezing the stop response.
+        try {
+            audioRecord?.stop()
+        } catch (e: Exception) {
+            Log.d(TAG, "stop() ignored: ${e.message}")
+        }
+        captureThread?.interrupt()
+        captureThread?.join(1000)
         captureThread = null
+        try {
+            audioRecord?.release()
+        } catch (e: Exception) {}
+        audioRecord = null
         activeSource = "none"
         promise.resolve(true)
     }

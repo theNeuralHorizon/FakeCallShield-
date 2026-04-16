@@ -21,6 +21,8 @@ import matplotlib
 matplotlib.use("Agg")      # headless
 import matplotlib.pyplot as plt
 import seaborn as sns
+from scipy.optimize import brentq
+from scipy.interpolate import interp1d
 from sklearn.metrics import (
     accuracy_score, precision_score, recall_score, f1_score,
     confusion_matrix, classification_report, roc_auc_score,
@@ -38,6 +40,79 @@ logging.basicConfig(
 log = logging.getLogger(__name__)
 
 CLASS_NAMES = ["real", "fake"]
+
+
+# ── ASVspoof-standard metrics ────────────────────────────────────────────
+
+def compute_eer(y_true, scores):
+    """
+    Compute Equal Error Rate (EER) — the point where FPR == FNR.
+    Standard metric for speaker/spoof verification systems.
+    """
+    fpr, tpr, thresholds = roc_curve(y_true, scores)
+    fnr = 1 - tpr
+
+    # Find intersection of FPR and FNR curves
+    try:
+        eer = brentq(lambda x: interp1d(fpr, fpr)(x) - interp1d(fpr, fnr)(x), 0.0, 1.0)
+    except ValueError:
+        # Fallback: find closest point
+        idx = np.argmin(np.abs(fpr - fnr))
+        eer = (fpr[idx] + fnr[idx]) / 2
+
+    eer_threshold = float(thresholds[np.argmin(np.abs(fpr - fnr))])
+    return float(eer), eer_threshold
+
+
+def compute_min_dcf(y_true, scores, c_miss=10, c_fa=1, p_target=0.05):
+    """
+    Compute minimum Detection Cost Function (min-DCF).
+    ASVspoof standard: Cmiss=10, Cfa=1, Ptarget=0.05
+    """
+    fpr, tpr, thresholds = roc_curve(y_true, scores)
+    fnr = 1 - tpr
+
+    dcf = c_miss * p_target * fnr + c_fa * (1 - p_target) * fpr
+    # Normalize by the best constant system
+    dcf_default = min(c_miss * p_target, c_fa * (1 - p_target))
+    min_dcf = float(np.min(dcf) / dcf_default)
+
+    return min_dcf
+
+
+def per_attack_breakdown(y_true, preds, scores, attack_types):
+    """
+    Compute metrics per attack type for ASVspoof evaluation.
+    Returns dict of {attack_type: {accuracy, eer, count}}.
+    """
+    results = {}
+    unique_attacks = sorted(set(attack_types))
+
+    for attack in unique_attacks:
+        mask = attack_types == attack
+        if mask.sum() < 2:
+            continue
+
+        y_a = y_true[mask]
+        p_a = preds[mask]
+        s_a = scores[mask]
+
+        acc = accuracy_score(y_a, p_a)
+        count = int(mask.sum())
+
+        # EER only makes sense if both classes present
+        if len(np.unique(y_a)) >= 2:
+            eer, _ = compute_eer(y_a, s_a)
+        else:
+            eer = 0.0
+
+        results[attack] = {
+            'accuracy': round(acc, 4),
+            'eer': round(eer, 4),
+            'count': count,
+        }
+
+    return results
 
 
 # ── Loaders ───────────────────────────────────────────────────────────────
@@ -72,9 +147,13 @@ def load_test_split():
 
 # ── Metrics ───────────────────────────────────────────────────────────────
 
-def evaluate(model, X_test, y_test):
+def evaluate(model, X_test, y_test, optimal_threshold=None):
     proba = model.predict_proba(X_test)
-    preds = proba.argmax(1)
+
+    # Use 0.5 for standard evaluation, report calibrated threshold separately
+    preds = (proba[:, 1] >= 0.5).astype(int)
+    if optimal_threshold is not None:
+        log.info(f"  (Calibrated threshold from training: {optimal_threshold:.4f})")
 
     acc  = accuracy_score(y_test, preds)
     prec = precision_score(y_test, preds, average="binary",
@@ -101,12 +180,19 @@ def evaluate(model, X_test, y_test):
     report = classification_report(y_test, preds,
                                    target_names=CLASS_NAMES)
 
+    # ASVspoof-standard metrics
+    eer, eer_threshold = compute_eer(y_test, proba[:, 1])
+    min_dcf = compute_min_dcf(y_test, proba[:, 1])
+
     return {
         "accuracy":  acc,
         "precision": prec,
         "recall":    rec,
         "f1":        f1,
         "roc_auc":   auc,
+        "eer":       eer,
+        "eer_threshold": eer_threshold,
+        "min_dcf":   min_dcf,
         "confusion_matrix": cm.tolist(),
         "proba":     proba,
         "preds":     preds,
@@ -213,8 +299,11 @@ def run_evaluation(model_dir: str = "models"):
     model, scaler, meta = load_model(model_dir)
     X_test, y_test = load_test_split()
 
+    # Get calibrated threshold from training
+    optimal_threshold = meta.get("calibration", {}).get("optimal_threshold", None)
+
     log.info(f"Evaluating on {len(X_test)} test samples...")
-    results = evaluate(model, X_test, y_test)
+    results = evaluate(model, X_test, y_test, optimal_threshold=optimal_threshold)
 
     # ── Print report ───────────────────────────────────────────────────────
     log.info("\n" + "=" * 50)
@@ -225,6 +314,8 @@ def run_evaluation(model_dir: str = "models"):
     log.info(f"  Recall    : {results['recall']:.4f}")
     log.info(f"  F1 Score  : {results['f1']:.4f}")
     log.info(f"  ROC-AUC   : {results['roc_auc']:.4f}")
+    log.info(f"  EER       : {results['eer']:.4f} (threshold: {results['eer_threshold']:.4f})")
+    log.info(f"  min-DCF   : {results['min_dcf']:.4f}")
     log.info("\nClassification Report:\n" + results["report"])
     log.info("Confusion Matrix:")
     cm = np.array(results["confusion_matrix"])
@@ -248,6 +339,8 @@ def run_evaluation(model_dir: str = "models"):
         "recall":    round(results["recall"],    4),
         "f1":        round(results["f1"],        4),
         "roc_auc":   round(results["roc_auc"],   4),
+        "eer":       round(results["eer"],       4),
+        "min_dcf":   round(results["min_dcf"],   4),
         "confusion_matrix": results["confusion_matrix"],
     }
     with open("logs/eval_results.json", "w") as f:

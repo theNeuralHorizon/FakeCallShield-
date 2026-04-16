@@ -1,9 +1,10 @@
 // store/settingsStore.ts
 import { create } from 'zustand';
 import AsyncStorage from '@react-native-async-storage/async-storage';
+import { getModelInfo } from '../engine/inference';
 
 interface SettingsState {
-  threshold:       number;  // 0.3–0.7, default 0.5
+  threshold:       number;  // 0.05–0.7
   autoScan:        boolean;
   hapticFeedback:  boolean;
   soundAlert:      boolean;
@@ -16,8 +17,12 @@ interface SettingsState {
 
 const SETTINGS_KEY = '@fakecall_settings';
 
+// Use the model's calibrated optimal threshold as the default
+const MODEL_DEFAULT_THRESHOLD =
+  getModelInfo().calibration?.optimal_threshold ?? 0.5;
+
 export const useSettingsStore = create<SettingsState>((set, get) => ({
-  threshold:      0.5,
+  threshold:      MODEL_DEFAULT_THRESHOLD,
   autoScan:       false,
   hapticFeedback: true,
   soundAlert:     true,
@@ -43,8 +48,11 @@ export const useSettingsStore = create<SettingsState>((set, get) => ({
       const raw = await AsyncStorage.getItem(SETTINGS_KEY);
       if (raw) {
         const saved = JSON.parse(raw);
+        // If saved threshold was the old hardcoded 0.5 default, replace with calibrated value
+        const savedThreshold = saved.threshold;
+        const useCalibrated = savedThreshold === undefined || savedThreshold === 0.5;
         set({
-          threshold:      saved.threshold      ?? 0.5,
+          threshold:      useCalibrated ? MODEL_DEFAULT_THRESHOLD : savedThreshold,
           autoScan:       saved.autoScan       ?? false,
           hapticFeedback: saved.hapticFeedback ?? true,
           soundAlert:     saved.soundAlert     ?? true,

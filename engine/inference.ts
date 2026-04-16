@@ -22,18 +22,44 @@ interface Calibration {
   critical_threshold:  number;
 }
 
-interface ModelWeights {
+interface TreeData {
+  feature:        number[];
+  threshold:      number[];
+  children_left:  number[];
+  children_right: number[];
+  value:          number[][];
+}
+
+interface RFData {
+  trees:         TreeData[];
+  n_estimators:  number;
+}
+
+interface MLPData {
   architecture:   number[];
   activation:     string;
   output:         string;
   weights:        number[][][];
   biases:         number[][];
-  scaler_mean:    number[];
-  scaler_scale:   number[];
-  input_dim:      number;
-  output_classes: string[];
-  feature_stats?: FeatureStats;
-  calibration?:   Calibration;
+}
+
+interface ModelWeights {
+  model_type?:     string;  // "ensemble" or "mlp"
+  architecture:    number[];
+  activation:      string;
+  output:          string;
+  weights:         number[][][];
+  biases:          number[][];
+  scaler_mean:     number[];
+  scaler_scale:    number[];
+  input_dim:       number;
+  output_classes:  string[];
+  feature_stats?:  FeatureStats;
+  calibration?:    Calibration;
+  mlp?:            MLPData;
+  rf?:             RFData;
+  ensemble_weights?: number[];
+  temperature?:    number;
 }
 
 const model = modelData as unknown as ModelWeights;
@@ -49,27 +75,68 @@ const calibration: Calibration = model.calibration ?? {
 const featureStats: FeatureStats | null = model.feature_stats ?? null;
 
 // ─── Activation functions ──────────────────────────────────────────────────
-function relu(x: number[]): number[] {
-  return x.map(v => Math.max(0, v));
+// In-place ReLU (no allocation)
+function reluInPlace(x: Float64Array): void {
+  for (let i = 0; i < x.length; i++) {
+    if (x[i] < 0) x[i] = 0;
+  }
 }
 
 function sigmoid(x: number): number {
   if (x >= 0) {
     const ez = Math.exp(-x);
     return 1 / (1 + ez);
-  } else {
-    const ez = Math.exp(x);
-    return ez / (1 + ez);
   }
+  const ez = Math.exp(x);
+  return ez / (1 + ez);
 }
 
-// ─── Matrix-vector multiply ────────────────────────────────────────────────
-function linearLayer(W: number[][], b: number[], x: number[]): number[] {
-  return b.map((bj, j) => {
-    let sum = bj;
-    for (let i = 0; i < x.length; i++) sum += (W[i]?.[j] ?? 0) * x[i];
-    return sum;
-  });
+// ─── Random Forest tree inference (Float32Array features for speed) ───────
+function runTreeInference(tree: TreeData, features: Float64Array): number {
+  let nodeIdx = 0;
+  const feat = tree.feature;
+  const thr = tree.threshold;
+  const left = tree.children_left;
+  const right = tree.children_right;
+  while (feat[nodeIdx] !== -2) {
+    if (features[feat[nodeIdx]] <= thr[nodeIdx]) {
+      nodeIdx = left[nodeIdx];
+    } else {
+      nodeIdx = right[nodeIdx];
+    }
+    if (nodeIdx < 0) break;
+  }
+  const leafValue = tree.value[nodeIdx];
+  const nReal = leafValue[0];
+  const nFake = leafValue[1];
+  return nFake / (nReal + nFake + 1e-10);
+}
+
+function runForestInference(rf: RFData, features: Float64Array): number {
+  const trees = rf.trees;
+  const n = trees.length;
+  let sum = 0;
+  for (let i = 0; i < n; i++) sum += runTreeInference(trees[i], features);
+  return sum / n;
+}
+
+// ─── Matrix-vector multiply (output into preallocated buffer) ─────────────
+function linearLayerInto(
+  W: number[][],
+  b: number[],
+  x: Float64Array,
+  out: Float64Array,
+): void {
+  const outLen = b.length;
+  const inLen = x.length;
+  for (let j = 0; j < outLen; j++) {
+    let sum = b[j];
+    for (let i = 0; i < inLen; i++) {
+      const row = W[i];
+      if (row !== undefined) sum += row[j] * x[i];
+    }
+    out[j] = sum;
+  }
 }
 
 // ─── Feature-driven explanation generator ──────────────────────────────────
@@ -179,6 +246,11 @@ function humanReadableName(featureName: string): string {
   if (map[featureName]) return map[featureName];
   if (featureName.startsWith('mfcc_')) return `MFCC ${featureName.split('_')[1]}`;
   if (featureName.startsWith('spec_')) return `Spectral ${featureName.split('_')[1]}`;
+  if (featureName.startsWith('cqcc_')) return `CQCC ${featureName.split('_')[1]}`;
+  if (featureName.startsWith('group_delay')) return `Group delay ${featureName.replace('group_delay_', '')}`;
+  if (featureName.startsWith('mod_spec')) return `Modulation ${featureName.replace('mod_spec_', '')}`;
+  if (featureName.startsWith('delta2_')) return `Delta-delta ${featureName.split('_')[1]}`;
+  if (featureName.startsWith('delta_')) return `Delta ${featureName.split('_')[1]}`;
   return featureName.replace(/_/g, ' ');
 }
 
@@ -202,30 +274,74 @@ export interface InferenceResult {
 }
 
 // ─── Main inference function ───────────────────────────────────────────────
+// Reusable layer activation buffers (sized for the largest layer at load time)
+const mlpWeightsAtLoad = (model.mlp?.weights ?? model.weights) as number[][][];
+const mlpBiasesAtLoad = (model.mlp?.biases ?? model.biases) as number[][];
+const maxLayerSize = Math.max(
+  model.input_dim,
+  ...mlpBiasesAtLoad.map((b) => b.length),
+);
+// Dedicated normalized-feature buffer (kept intact for RF ensemble step)
+const normalizedBuf = new Float64Array(model.input_dim);
+// Ping-pong buffers for MLP forward pass
+const layerBufA = new Float64Array(maxLayerSize);
+const layerBufB = new Float64Array(maxLayerSize);
+
 export function runInference(rawFeatures: Float32Array): InferenceResult {
   if (rawFeatures.length !== model.input_dim)
     throw new Error(
       `Feature dimension mismatch: expected ${model.input_dim}, got ${rawFeatures.length}`
     );
 
-  // Save raw features BEFORE normalization for explanation generation
-  const rawCopy = new Float32Array(rawFeatures);
-
-  // 1. Standardize (z-score with training scaler)
-  const feat = Array.from(rawFeatures).map(
-    (v, i) => (v - model.scaler_mean[i]) / (model.scaler_scale[i] + 1e-9)
-  );
-
-  // 2. MLP forward pass
-  let x = feat;
-  const nLayers = model.weights.length;
-  for (let i = 0; i < nLayers; i++) {
-    x = linearLayer(model.weights[i], model.biases[i], x);
-    if (i < nLayers - 1) x = relu(x);
+  // 1. Standardize (z-score with training scaler) into dedicated buffer
+  const mean = model.scaler_mean;
+  const scale = model.scaler_scale;
+  const inputLen = rawFeatures.length;
+  for (let i = 0; i < inputLen; i++) {
+    normalizedBuf[i] = (rawFeatures[i] - mean[i]) / (scale[i] + 1e-9);
   }
 
-  // 3. Output: single logit → sigmoid probability
-  const p_fake = sigmoid(x[0]);
+  // 2. Copy into MLP input buffer, then run ping-pong forward pass
+  for (let i = 0; i < inputLen; i++) layerBufA[i] = normalizedBuf[i];
+
+  const mlpWeights = mlpWeightsAtLoad;
+  const mlpBiases = mlpBiasesAtLoad;
+  const nLayers = mlpWeights.length;
+
+  let inBuf = layerBufA;
+  let outBuf = layerBufB;
+  let inLen = inputLen;
+
+  for (let i = 0; i < nLayers; i++) {
+    const outLen = mlpBiases[i].length;
+    linearLayerInto(
+      mlpWeights[i],
+      mlpBiases[i],
+      inBuf.subarray(0, inLen),
+      outBuf,
+    );
+    if (i < nLayers - 1) {
+      reluInPlace(outBuf.subarray(0, outLen));
+    }
+    // swap
+    const tmp = inBuf;
+    inBuf = outBuf;
+    outBuf = tmp;
+    inLen = outLen;
+  }
+
+  // 3. MLP output logit → apply temperature scaling → sigmoid
+  const temperature = model.temperature ?? 1.0;
+  const mlpLogit = inBuf[0] / temperature;
+  let p_fake = sigmoid(mlpLogit);
+
+  // 4. Ensemble with Random Forest (if available) — uses the preserved normalized buffer
+  if (model.model_type === 'ensemble' && model.rf) {
+    const rfPFake = runForestInference(model.rf, normalizedBuf);
+    const weights = model.ensemble_weights ?? [0.5, 0.5];
+    p_fake = weights[0] * p_fake + weights[1] * rfPFake;
+  }
+
   const p_real = 1 - p_fake;
 
   // 4. Label using the CALIBRATED optimal threshold (not hardcoded 0.5)
@@ -240,7 +356,7 @@ export function runInference(rawFeatures: Float32Array): InferenceResult {
   else                                                  riskLevel = 'LOW';
 
   // 6. Generate data-driven explanation from actual feature values
-  const reason = generateReasons(rawCopy, p_fake);
+  const reason = generateReasons(rawFeatures, p_fake);
 
   return { label, p_fake, p_real, confidence, riskLevel, reason };
 }
@@ -252,6 +368,10 @@ export function getModelInfo() {
     inputDim:      model.input_dim,
     outputClasses: model.output_classes,
     activation:    model.activation,
+    modelType:     model.model_type ?? 'mlp',
+    hasRF:         !!model.rf,
+    rfTrees:       model.rf?.n_estimators ?? 0,
+    temperature:   model.temperature ?? 1.0,
     calibration,
     hasFeatureStats: featureStats !== null && featureStats.names.length > 0,
   };

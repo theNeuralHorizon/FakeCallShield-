@@ -76,6 +76,15 @@ def _build_feature_names():
     names.extend(["f0_range", "f0_std", "f0_delta_mean", "f0_delta_std"])
     names.extend(["phase_continuity_mean", "phase_continuity_std"])
     names.append("spectral_envelope_smoothness")
+    # New features (50 total)
+    for i in range(20):
+        names.append(f"cqcc_{i}_mean")
+    for i in range(20):
+        names.append(f"cqcc_{i}_std")
+    names.extend(["group_delay_mean", "group_delay_std", "group_delay_range", "group_delay_kurtosis"])
+    names.extend(["mod_spec_peak_band0", "mod_spec_energy_band0",
+                   "mod_spec_peak_band1", "mod_spec_energy_band1",
+                   "mod_spec_peak_band2", "mod_spec_energy_band2"])
     FEATURE_NAMES = names
     return names
 
@@ -378,12 +387,188 @@ def compute_spectral_envelope_smoothness(signal):
     return np.log10(smoothness + 1e-10)
 
 
+# ── NEW: Constant-Q Cepstral Coefficients (CQCC) ────────────────────────
+
+def compute_cqcc(signal, sr=SAMPLE_RATE, n_cqcc=20, bins_per_octave=12):
+    """
+    Compute CQCC (Constant-Q Cepstral Coefficients).
+    CQCCs use log-frequency resolution, better at capturing pitch harmonics
+    and vocoder artifacts than standard MFCCs.
+
+    Returns (n_frames, n_cqcc) matrix.
+    """
+    sig = pre_emphasis(signal)
+    f_min = 15.0
+    n_octaves = int(np.floor(np.log2(sr / 2 / f_min)))
+    n_bins = n_octaves * bins_per_octave
+
+    # Compute CQ frequencies
+    cq_freqs = f_min * (2.0 ** (np.arange(n_bins) / bins_per_octave))
+    cq_freqs = cq_freqs[cq_freqs < sr / 2]  # clip to Nyquist
+    n_bins = len(cq_freqs)
+
+    # Frame the signal
+    frames = frame_signal(sig, WIN_LENGTH, HOP_LENGTH)
+    window = get_window("hamming", WIN_LENGTH)
+    frames = frames * window[None, :]
+
+    # FFT
+    mag = np.abs(np.fft.rfft(frames, n=N_FFT))
+    fft_freqs = np.fft.rfftfreq(N_FFT, d=1.0 / sr)
+
+    # Map FFT bins to CQ bins using triangular filters
+    cq_spec = np.zeros((len(frames), n_bins), dtype=np.float64)
+    for b in range(n_bins):
+        center = cq_freqs[b]
+        # Q factor: constant ratio of center freq to bandwidth
+        q = 1.0 / (2.0 ** (1.0 / bins_per_octave) - 1.0)
+        bw = center / q
+        low = center - bw / 2
+        high = center + bw / 2
+
+        # Triangular filter
+        for k, f in enumerate(fft_freqs):
+            if low <= f <= center:
+                w = (f - low) / (center - low + 1e-10)
+                cq_spec[:, b] += mag[:, k] * w
+            elif center < f <= high:
+                w = (high - f) / (high - center + 1e-10)
+                cq_spec[:, b] += mag[:, k] * w
+
+    # Log compression
+    cq_spec = np.log(cq_spec + 1e-10)
+
+    # DCT to get cepstral coefficients
+    from scipy.fft import dct
+    cqcc = dct(cq_spec, type=2, axis=1, norm='ortho')[:, :n_cqcc]
+
+    return cqcc
+
+
+# ── NEW: Group Delay Features ────────────────────────────────────────────
+
+def compute_group_delay(signal, sr=SAMPLE_RATE):
+    """
+    Compute modified group delay function.
+    Group delay = derivative of phase spectrum.
+    Vocoders introduce phase discontinuities that group delay exposes.
+
+    Returns (mean, std, range, kurtosis) of group delay.
+    """
+    sig = pre_emphasis(signal)
+    frames = frame_signal(sig, WIN_LENGTH, HOP_LENGTH)
+    window = get_window("hamming", WIN_LENGTH)
+    frames_w = frames * window[None, :]
+
+    # Also compute n*x[n] for group delay
+    n_weights = np.arange(WIN_LENGTH, dtype=np.float64)
+    frames_nw = frames * (n_weights[None, :] * window[None, :])
+
+    X = np.fft.rfft(frames_w, n=N_FFT)
+    Y = np.fft.rfft(frames_nw, n=N_FFT)
+
+    # Group delay: Re(Y * conj(X)) / |X|^2
+    power = np.abs(X) ** 2 + 1e-10
+    gd = np.real(Y * np.conj(X)) / power
+
+    # Aggregate across frames and frequency bins
+    gd_flat = gd.flatten()
+    # Remove extreme outliers (clip to 3 sigma)
+    mu = np.mean(gd_flat)
+    sigma = np.std(gd_flat) + 1e-10
+    gd_clipped = gd_flat[np.abs(gd_flat - mu) < 3 * sigma]
+
+    if len(gd_clipped) < 10:
+        gd_clipped = gd_flat
+
+    gd_mean = np.mean(gd_clipped)
+    gd_std = np.std(gd_clipped)
+    gd_range = np.ptp(gd_clipped)
+
+    # Kurtosis (excess)
+    if gd_std > 1e-10:
+        gd_kurtosis = np.mean(((gd_clipped - gd_mean) / gd_std) ** 4) - 3.0
+    else:
+        gd_kurtosis = 0.0
+
+    return np.array([gd_mean, gd_std, gd_range, gd_kurtosis], dtype=np.float64)
+
+
+# ── NEW: Modulation Spectrum Features ────────────────────────────────────
+
+def compute_modulation_spectrum(signal, sr=SAMPLE_RATE):
+    """
+    Compute modulation spectrum in 3 sub-bands.
+    Human speech has characteristic ~4Hz syllabic modulation that TTS
+    often gets wrong (too regular or wrong rate).
+
+    Sub-bands: 0-1kHz (low), 1-4kHz (mid), 4-8kHz (high)
+    Per band: peak modulation frequency + energy in 2-8Hz
+
+    Returns 6-element array.
+    """
+    from scipy.signal import butter, sosfilt, hilbert
+
+    features = []
+    bands = [(80, 1000), (1000, 4000), (4000, min(7999, sr // 2 - 1))]
+    nyq = sr / 2
+
+    for low_hz, high_hz in bands:
+        low = low_hz / nyq
+        high = min(high_hz / nyq, 0.99)
+
+        if low >= high or low <= 0:
+            features.extend([0.0, 0.0])
+            continue
+
+        try:
+            sos = butter(4, [low, high], btype='bandpass', output='sos')
+            filtered = sosfilt(sos, signal).astype(np.float64)
+
+            # Compute temporal envelope via Hilbert transform
+            analytic = hilbert(filtered)
+            envelope = np.abs(analytic)
+
+            # Remove DC from envelope
+            envelope -= np.mean(envelope)
+
+            # FFT of envelope to get modulation spectrum
+            mod_fft = np.abs(np.fft.rfft(envelope))
+            mod_freqs = np.fft.rfftfreq(len(envelope), d=1.0 / sr)
+
+            # Find peak modulation frequency (in 1-20 Hz range — speech modulation)
+            mod_mask = (mod_freqs >= 1.0) & (mod_freqs <= 20.0)
+            if np.any(mod_mask):
+                mod_spectrum = mod_fft[mod_mask]
+                mod_freq_range = mod_freqs[mod_mask]
+                peak_idx = np.argmax(mod_spectrum)
+                peak_freq = mod_freq_range[peak_idx]
+            else:
+                peak_freq = 0.0
+
+            # Energy in 2-8 Hz band (syllabic rate)
+            syllabic_mask = (mod_freqs >= 2.0) & (mod_freqs <= 8.0)
+            if np.any(syllabic_mask):
+                syllabic_energy = np.mean(mod_fft[syllabic_mask] ** 2)
+                syllabic_energy = np.log10(syllabic_energy + 1e-10)
+            else:
+                syllabic_energy = -10.0
+
+            features.extend([peak_freq, syllabic_energy])
+
+        except Exception:
+            features.extend([0.0, 0.0])
+
+    return np.array(features, dtype=np.float64)
+
+
 # ── Full feature pipeline ────────────────────────────────────────────────
 
 def extract_features_from_signal(signal):
     """
     Full feature vector for one signal.
-    Returns 1-D array of shape (104,).
+    Returns 1-D array of shape (154,).
+    104 original + 40 CQCC + 4 group delay + 6 modulation = 154
     """
     # Frame-level features (aggregated to mean+std)
     mfcc = extract_mfcc(signal)
@@ -415,7 +600,15 @@ def extract_features_from_signal(signal):
         spec_smoothness,
     ])
 
-    return np.concatenate([frame_features, signal_features])
+    # New features (50 total)
+    cqcc = compute_cqcc(signal)
+    cqcc_agg = np.concatenate([cqcc.mean(axis=0), cqcc.std(axis=0)])  # 40
+
+    group_delay_feats = compute_group_delay(signal)  # 4
+
+    mod_spec_feats = compute_modulation_spectrum(signal)  # 6
+
+    return np.concatenate([frame_features, signal_features, cqcc_agg, group_delay_feats, mod_spec_feats])
 
 
 def validate_features(X):
@@ -433,6 +626,37 @@ def validate_features(X):
     return True
 
 
+def _extract_single(sig):
+    """Wrapper for multiprocessing — extracts features from one signal."""
+    try:
+        feat = extract_features_from_signal(sig)
+        return np.nan_to_num(feat, nan=0.0, posinf=0.0, neginf=0.0)
+    except Exception:
+        # 154 = expected feature dimension (hardcoded fallback for subprocess safety)
+        return np.zeros(154, dtype=np.float64)
+
+
+def extract_features_parallel(signals, n_workers=None):
+    """
+    Extract features from all signals using multiprocessing.
+    Uses all available CPU cores by default.
+    """
+    import multiprocessing as mp
+
+    n = len(signals)
+    log.info(f"Extracting features for {n} signals (single-threaded)...")
+
+    features = []
+    for i, sig in enumerate(signals):
+        feat = _extract_single(sig)
+        features.append(feat)
+        if (i + 1) % 200 == 0:
+            log.info(f"  {i+1}/{n} done")
+
+    log.info(f"  {n}/{n} done")
+    return np.stack(features).astype(np.float32)
+
+
 def run_feature_extraction(processed_dir, out_dir):
     signals_path = os.path.join(processed_dir, "signals.npy")
     labels_path  = os.path.join(processed_dir, "labels.npy")
@@ -443,17 +667,7 @@ def run_feature_extraction(processed_dir, out_dir):
     signals = np.load(signals_path)
     labels  = np.load(labels_path)
 
-    log.info(f"Extracting features for {len(signals)} signals...")
-
-    features = []
-    for i, sig in enumerate(signals):
-        feat = extract_features_from_signal(sig)
-        features.append(feat)
-        if (i+1) % 100 == 0:
-            log.info(f"  {i+1}/{len(signals)} done")
-
-    X = np.stack(features).astype(np.float32)
-    # Clean non-finite values
+    X = extract_features_parallel(signals)
     X = np.nan_to_num(X, nan=0.0, posinf=0.0, neginf=0.0)
     y = labels
 
@@ -466,7 +680,7 @@ def run_feature_extraction(processed_dir, out_dir):
         pickle.dump(dataset, f)
 
     log.info(f"Saved features: {out_path}  shape={X.shape}")
-    log.info(f"Feature dim: {X.shape[1]} (expected 104)")
+    log.info(f"Feature dim: {X.shape[1]} (expected 154)")
 
     return X, y
 

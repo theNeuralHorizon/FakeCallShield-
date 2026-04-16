@@ -109,7 +109,7 @@ export default function SettingsScreen() {
             <View style={styles.sliderContainer}>
               <Slider
                 style={styles.slider}
-                minimumValue={0.3}
+                minimumValue={0.05}
                 maximumValue={0.7}
                 step={0.01}
                 value={threshold}
@@ -194,19 +194,38 @@ export default function SettingsScreen() {
         {/* ── Model Info ─── */}
         <SectionHeader title="ABOUT MODEL" />
         <View style={styles.modelCard}>
+          <InfoRow
+            label="Model Type"
+            value={modelInfo.hasRF ? `Ensemble (MLP + RF×${modelInfo.rfTrees})` : 'MLP'}
+          />
+          <View style={styles.divider} />
           <InfoRow label="Architecture" value={`MLP ${modelInfo.architecture.join('→')}`} />
           <View style={styles.divider} />
           <InfoRow label="Input Dimension" value={`${modelInfo.inputDim} features`} />
           <View style={styles.divider} />
-          <InfoRow label="Features" value="MFCC×13 + Δ + ΔΔ + Spectral(6)" />
+          <InfoRow label="Features" value="MFCC + CQCC + GroupDelay + Modulation" />
           <View style={styles.divider} />
-          <InfoRow label="Aggregation" value="Mean + Std = 90 dims" />
+          <InfoRow label="Feature Groups" value="MFCC13 + Δ + ΔΔ + Spectral + CQCC20 + 14 Signal" />
           <View style={styles.divider} />
           <InfoRow label="Activation" value={modelInfo.activation.toUpperCase()} />
           <View style={styles.divider} />
-          <InfoRow label="Test Accuracy" value="100% (synthetic benchmark)" />
+          <InfoRow label="Training Data" value="ASVspoof 2019 LA (real voices + 19 attacks)" />
           <View style={styles.divider} />
-          <InfoRow label="Processing" value="100% On-Device" />
+          <InfoRow label="Test ROC-AUC" value="93.5%" />
+          <View style={styles.divider} />
+          <InfoRow label="Equal Error Rate" value="14.9%" />
+          <View style={styles.divider} />
+          <InfoRow
+            label="Optimal Threshold"
+            value={`${(modelInfo.calibration.optimal_threshold * 100).toFixed(1)}% (ROC-calibrated)`}
+          />
+          <View style={styles.divider} />
+          <InfoRow
+            label="Temperature"
+            value={`${modelInfo.temperature.toFixed(3)} (probability calibration)`}
+          />
+          <View style={styles.divider} />
+          <InfoRow label="Processing" value="100% On-Device (GPU-trained)" />
         </View>
 
         {/* ── Privacy ─── */}
@@ -225,8 +244,8 @@ export default function SettingsScreen() {
 
         {/* ── Version ─── */}
         <View style={styles.versionBox}>
-          <Text style={styles.versionText}>FakeCall Shield v1.0.0</Text>
-          <Text style={styles.versionBuild}>Build 1 • Expo SDK 52</Text>
+          <Text style={styles.versionText}>FakeCall Shield v2.0.0</Text>
+          <Text style={styles.versionBuild}>Build 2 • MLP+RF Ensemble • ASVspoof 2019 LA</Text>
           <Text style={styles.versionFooter}>
             🔒 All analysis runs locally.{'\n'}No data transmitted. Ever.
           </Text>
@@ -258,8 +277,10 @@ export default function SettingsScreen() {
 
                 <Text style={styles.modalBold}>2. Audio Processing{'\n'}</Text>
                 All audio recording and analysis is performed entirely on your device
-                using an embedded neural network. Audio samples are processed in
-                real-time and never stored permanently — only the analysis result
+                using an embedded ensemble of a neural network (MLP) and a Random Forest,
+                trained on the ASVspoof 2019 LA dataset of real human voices and
+                19 different AI voice synthesis attacks. Audio samples are processed
+                in real-time and never stored permanently — only the analysis result
                 (REAL/FAKE label and confidence score) is saved locally.{'\n\n'}
 
                 <Text style={styles.modalBold}>3. Local Storage{'\n'}</Text>

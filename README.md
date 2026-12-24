@@ -2,6 +2,8 @@
 
 **On-device AI that detects fake and spoofed phone calls in real time. 100% offline — no data ever leaves your phone.**
 
+> **Status: the voice detector does not work on real speech yet.** Do not rely on its verdicts. The model in this repo flags almost every real person as fake. The measurements and known causes are under [Measured results](#measured-results).
+
 ---
 
 ## What It Does
@@ -22,7 +24,7 @@ FakeCallShield is an Android application that detects fake, spoofed, and AI-gene
 
 ### Voice Analysis Pipeline
 
-The ML engine extracts **104 acoustic features** from audio and feeds them into an on-device neural network:
+The ML engine extracts **154 acoustic features** from audio and feeds them into an on-device neural network and a 50-tree random forest. Their scores are averaged. The first 104 features are:
 
 | Feature Group | Count | Description |
 |---|---|---|
@@ -37,10 +39,12 @@ The ML engine extracts **104 acoustic features** from audio and feeds them into 
 
 **Why these features?** Real human speech has natural irregularities — micro-variations in pitch (jitter), amplitude (shimmer), and breath noise that AI voice synthesis struggles to replicate perfectly. The model learns to detect these subtle differences.
 
+The other 50 are CQCC (40), group delay (4) and modulation spectrum (6).
+
 ### Neural Network
 
 ```
-Input (104 features)
+Input (154 features)
     |
   Dense(256, ReLU)
     |
@@ -51,10 +55,39 @@ Input (104 features)
   Dense(1, Sigmoid) --> P(fake)
 ```
 
-- Architecture: MLP with 104 → 256 → 128 → 64 → 1 neurons
+- Architecture: MLP with 154 → 256 → 128 → 64 → 1 neurons
 - Trained with scikit-learn MLPClassifier on 10,000 samples
 - Thresholds calibrated from ROC curve analysis (Youden's J statistic)
 - No hardcoded detection values — every threshold comes from training data
+
+### Measured results
+
+Run on 24 December 2026 against the shipped engine and weights, using one 3-second window per recording at the app's own threshold (0.186). Volume was normalized, as in training.
+
+| Recordings | Flagged as fake | Should be |
+|---|---|---|
+| Real people, English (FLEURS) | 199 of 199 | 0 |
+| Real people, Hindi (FLEURS) | 198 of 200 | 0 |
+| Synthetic, Piper `lessac-low` | 1 of 60 | 60 |
+| Synthetic, Piper `ryan-medium` | 39 of 60 | 60 |
+| Synthetic, Piper `libritts-high` | 38 of 43 | 43 |
+
+Moving the threshold does not fix this: real people score higher (median 0.27 to 0.28) than any of the three synthetic voices (0.14 to 0.24).
+
+Known causes, none fixed yet:
+
+- **Damaged forest export.** `ml/export_weights.py` rounds leaf values down to whole numbers, so 1,544 of 8,947 leaves became `[0, 0]`. The app reads those as "certainly human".
+- **Threshold tuned on the wrong score.** `ml/train.py` picks it from the neural network alone, but the app applies it to the average of network and forest.
+- **App and training disagree.** For 12 of the 154 features, `engine/mfcc.ts` and `ml/features.py` give clearly different values for the same audio.
+- **Unsuitable training audio.** The generator in `ml/generate_data.py` produces both the "real" and the "fake" class from code. No human voice is involved.
+
+Repeat the test on your own recordings (16 kHz mono WAV):
+
+```bash
+npx tsx scripts/evaluate.ts --normalize --real path/to/human --fake path/to/synthetic
+```
+
+Not tested: phone-call audio, the Android app on a device, and call screening, where the voice score counts for 15% of the risk score.
 
 ### Call Screening
 

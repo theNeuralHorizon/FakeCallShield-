@@ -101,6 +101,7 @@ export async function recordAndAnalyze(
       audioQuality:        Audio.IOSAudioQuality.HIGH,
       sampleRate:          SAMPLE_RATE,
       numberOfChannels:    1,
+      bitRate:             256000,
       bitDepthHint:        16,
       linearPCMBitDepth:   16,
       linearPCMIsBigEndian: false,

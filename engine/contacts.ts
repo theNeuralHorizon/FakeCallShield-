@@ -81,7 +81,8 @@ export async function loadAllContacts(): Promise<AppContact[]> {
   contactsByNumber.clear();
 
   allContacts = data
-    .filter(c => c.phoneNumbers && c.phoneNumbers.length > 0 && c.name)
+    .filter((c): c is typeof c & { id: string } =>
+      Boolean(c.id && c.phoneNumbers && c.phoneNumbers.length > 0 && c.name))
     .map(c => {
       const rawNumbers = (c.phoneNumbers ?? []).map(p => p.number ?? '').filter(Boolean);
       const normalized = rawNumbers.map(normalizePhoneNumber).filter(n => n.length >= 7);

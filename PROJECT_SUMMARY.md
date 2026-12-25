@@ -1,5 +1,7 @@
 # FakeCallShield — Complete Technical Summary
 
+> The model sections below describe the earlier ASVspoof model (network plus random forest, threshold 0.186). It has been replaced. The current model and its measured results are in the [README](README.md#neural-network).
+
 ## 1. What It Does
 
 FakeCallShield is an Android application that detects fake, spoofed, and AI-generated phone calls entirely on-device. When someone calls you pretending to be a trusted contact (using caller ID spoofing) or using an AI-generated voice (deepfake), the app flags the call in real time. No audio, metadata, or call data ever leaves your phone.

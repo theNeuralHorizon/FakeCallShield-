@@ -9,12 +9,13 @@
 
 import { NativeModules, NativeEventEmitter, Platform } from 'react-native';
 import { extractFeatureVector } from './mfcc';
-import { runInference, InferenceResult } from './inference';
+import { getModelInfo, runInference, InferenceResult } from './inference';
 
 const { AudioCaptureModule } = NativeModules;
 
 const SAMPLE_RATE = 16000;
 const ROLLING_WINDOW = 5;  // Keep last 5 predictions for smoothing
+const FAKE_THRESHOLD = getModelInfo().calibration.optimal_threshold;
 
 // Reusable decode buffer (resized if needed). Avoids per-chunk allocation.
 let decodeBuffer: Float32Array | null = null;
@@ -106,7 +107,7 @@ function processChunk(audioData: string, sampleCount: number, source: string, ti
       if (predictions[i].label === 'FAKE') fakeWindowCount++;
     }
     const rollingPFake = sumPFake / predictions.length;
-    const rollingLabel: 'REAL' | 'FAKE' = rollingPFake >= 0.5 ? 'FAKE' : 'REAL';
+    const rollingLabel: 'REAL' | 'FAKE' = rollingPFake >= FAKE_THRESHOLD ? 'FAKE' : 'REAL';
     const rollingConfidence = Math.max(rollingPFake, 1 - rollingPFake);
 
     const streamResult: StreamingResult = {

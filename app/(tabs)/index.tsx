@@ -281,7 +281,8 @@ export default function DetectScreen() {
   const [progress, setProgress] = useState(0);
   const [errorMsg, setErrorMsg] = useState('');
   const { addRecord }           = useHistory();
-  const { hapticFeedback, autoScan, threshold } = useSettingsStore();
+  const { hapticFeedback: hapticSetting, autoScan, threshold } = useSettingsStore();
+  const hapticFeedback = hapticSetting && Platform.OS !== 'web';
   const monitoringEnabled = useCallEventsStore(s => s.monitoringEnabled);
   const setMonitoringEnabled = useCallEventsStore(s => s.setMonitoringEnabled);
   const recentEvents = useCallEventsStore(s => s.recentEvents);

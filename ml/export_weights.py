@@ -24,7 +24,7 @@ def export_rf_to_json(rf_model):
       threshold[i]     - split threshold
       children_left[i] - left child index (-1 for leaf)
       children_right[i]- right child index (-1 for leaf)
-      value[i]         - [n_real, n_fake] class counts at node
+      value[i]         - [real, fake] class weights at node (fractions since scikit-learn 1.3)
     """
     trees = []
     for estimator in rf_model.estimators_:
@@ -34,7 +34,7 @@ def export_rf_to_json(rf_model):
             "threshold": [round(float(t), 6) for t in tree.threshold],
             "children_left": tree.children_left.tolist(),
             "children_right": tree.children_right.tolist(),
-            "value": [[int(v[0][0]), int(v[0][1])] for v in tree.value],
+            "value": [[round(float(v[0][0]), 6), round(float(v[0][1]), 6)] for v in tree.value],
         }
         trees.append(tree_data)
     return {"trees": trees, "n_estimators": len(trees)}

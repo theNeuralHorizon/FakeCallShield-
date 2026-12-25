@@ -209,15 +209,15 @@ export default function SettingsScreen() {
           <View style={styles.divider} />
           <InfoRow label="Activation" value={modelInfo.activation.toUpperCase()} />
           <View style={styles.divider} />
-          <InfoRow label="Training Data" value="ASVspoof 2019 LA (real voices + 19 attacks)" />
+          <InfoRow label="Training Data" value="People in 33 languages + synthetic voices" />
           <View style={styles.divider} />
-          <InfoRow label="Test ROC-AUC" value="93.5%" />
+          <InfoRow label="Unseen fakes caught" value="80% (about 50% on phone-like audio)" />
           <View style={styles.divider} />
-          <InfoRow label="Equal Error Rate" value="14.9%" />
+          <InfoRow label="Unseen languages flagged" value="9% of real people" />
           <View style={styles.divider} />
           <InfoRow
             label="Optimal Threshold"
-            value={`${(modelInfo.calibration.optimal_threshold * 100).toFixed(1)}% (ROC-calibrated)`}
+            value={`${(modelInfo.calibration.optimal_threshold * 100).toFixed(1)}% (calibrated)`}
           />
           <View style={styles.divider} />
           <InfoRow
@@ -225,7 +225,7 @@ export default function SettingsScreen() {
             value={`${modelInfo.temperature.toFixed(3)} (probability calibration)`}
           />
           <View style={styles.divider} />
-          <InfoRow label="Processing" value="100% On-Device (GPU-trained)" />
+          <InfoRow label="Processing" value="100% On-Device" />
         </View>
 
         {/* ── Privacy ─── */}

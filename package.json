@@ -6,7 +6,9 @@
     "start": "expo start",
     "android": "expo run:android",
     "ios": "expo run:ios",
-    "build": "eas build"
+    "build": "eas build",
+    "test": "tsx --test tests/engine.test.ts",
+    "typecheck": "tsc --noEmit"
   },
   "dependencies": {
     "expo": "~52.0.0",
@@ -35,6 +37,7 @@
   "devDependencies": {
     "@babel/core": "^7.25.0",
     "@types/react": "~18.3.12",
+    "tsx": "^4.23.16",
     "typescript": "^5.3.3"
   }
 }

@@ -4,10 +4,10 @@
 import React, { useEffect, useRef } from 'react';
 import {
   View, Text, StyleSheet, Modal, TouchableOpacity,
-  Animated, Vibration, Platform, Dimensions,
+  Animated, Dimensions,
 } from 'react-native';
-import * as Haptics from 'expo-haptics';
 import { theme } from '../constants/theme';
+import { warnOfFake } from '../engine/warning';
 import type { CallScreenEvent } from '../store/callEventsStore';
 
 const { width: SW } = Dimensions.get('window');
@@ -24,11 +24,7 @@ export default function SpoofAlert({ visible, event, onDismiss }: SpoofAlertProp
 
   useEffect(() => {
     if (visible) {
-      // Haptic + vibration
-      Haptics.notificationAsync(Haptics.NotificationFeedbackType.Error);
-      if (Platform.OS === 'android') {
-        Vibration.vibrate([0, 500, 200, 500, 200, 500]);
-      }
+      warnOfFake([0, 500, 200, 500, 200, 500]);
 
       // Fade in
       Animated.timing(opacity, {

@@ -8,6 +8,7 @@
 // All processing on-device. Zero network calls.
 
 import { NativeModules, NativeEventEmitter, Platform } from 'react-native';
+import { Audio } from 'expo-av';
 import { extractFeatureVector } from './mfcc';
 import { getModelInfo, runInference, InferenceResult } from './inference';
 import { captureOne, decodeBase64PCM, isSilent } from './pcm';
@@ -113,9 +114,14 @@ export async function startStreaming(onResult: StreamingCallback): Promise<strin
     throw new Error('Streaming audio capture not supported on this platform');
   }
 
+  const { status } = await Audio.requestPermissionsAsync();
+  if (status !== 'granted')
+    throw new Error('Microphone permission denied. Please allow mic access in Settings.');
+
   // Reset state
   predictions = [];
   windowCount = 0;
+  emitterSubscription?.remove();
   callback = onResult;
 
   // Subscribe to native audio chunks
@@ -129,8 +135,14 @@ export async function startStreaming(onResult: StreamingCallback): Promise<strin
   });
 
   // Start native capture
-  const source = await AudioCaptureModule.startCapture();
-  return source;
+  try {
+    return await AudioCaptureModule.startCapture();
+  } catch (e) {
+    // Without this the recorder still counts as in use, and the next scan
+    // would leave the microphone on.
+    await stopStreaming();
+    throw e;
+  }
 }
 
 export async function stopStreaming(): Promise<void> {

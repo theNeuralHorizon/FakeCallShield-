@@ -245,7 +245,7 @@ export default function SettingsScreen() {
         {/* ── Version ─── */}
         <View style={styles.versionBox}>
           <Text style={styles.versionText}>FakeCall Shield v2.0.0</Text>
-          <Text style={styles.versionBuild}>Build 2 • MLP+RF Ensemble • ASVspoof 2019 LA</Text>
+          <Text style={styles.versionBuild}>Build 2 • On-device neural network</Text>
           <Text style={styles.versionFooter}>
             🔒 All analysis runs locally.{'\n'}No data transmitted. Ever.
           </Text>

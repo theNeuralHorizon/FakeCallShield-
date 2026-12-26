@@ -93,7 +93,7 @@ npx tsx scripts/evaluate.ts --real path/to/human --fake path/to/synthetic
 - Android `CallScreeningService` intercepts incoming calls at the OS level
 - Checks **STIR/SHAKEN** attestation (carrier-level caller verification)
 - Matches caller ID against your trusted contacts list
-- Multi-signal risk scoring: attestation (40%) + contact match (30%) + timing (15%) + voice ML (15%)
+- Risk score from attestation (40%), contact match (30%) and time of day (15%). The other 15% is reserved for the voice score, which is not connected yet
 - Must respond within 5 seconds — all processing is local and fast
 
 ### Real-Time Streaming
@@ -134,7 +134,7 @@ FakeCallShield/
 │   │   └── settings.tsx          # App settings + call screening config
 │   └── _layout.tsx               # Root layout + event wiring
 ├── engine/                       # Core ML + audio processing
-│   ├── mfcc.ts                   # 104-feature extraction (TypeScript)
+│   ├── mfcc.ts                   # 154-feature extraction (TypeScript)
 │   ├── inference.ts              # MLP forward pass + feature-derived reasons
 │   ├── pipeline.ts               # Record → extract → classify pipeline
 │   ├── pcm.ts                    # Recorded bytes → samples

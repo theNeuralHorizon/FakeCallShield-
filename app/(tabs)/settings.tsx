@@ -277,9 +277,8 @@ export default function SettingsScreen() {
 
                 <Text style={styles.modalBold}>2. Audio Processing{'\n'}</Text>
                 All audio recording and analysis is performed entirely on your device
-                using an embedded ensemble of a neural network (MLP) and a Random Forest,
-                trained on the ASVspoof 2019 LA dataset of real human voices and
-                19 different AI voice synthesis attacks. Audio samples are processed
+                using a small embedded neural network, trained on people speaking
+                33 languages and on synthetic voices. Audio samples are processed
                 in real-time and never stored permanently — only the analysis result
                 (REAL/FAKE label and confidence score) is saved locally.{'\n\n'}
 

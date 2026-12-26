@@ -10,15 +10,12 @@
 import { NativeModules, NativeEventEmitter, Platform } from 'react-native';
 import { extractFeatureVector } from './mfcc';
 import { getModelInfo, runInference, InferenceResult } from './inference';
+import { captureOne, decodeBase64PCM, isSilent } from './pcm';
 
 const { AudioCaptureModule } = NativeModules;
 
-const SAMPLE_RATE = 16000;
 const ROLLING_WINDOW = 5;  // Keep last 5 predictions for smoothing
 const FAKE_THRESHOLD = getModelInfo().calibration.optimal_threshold;
-
-// Reusable decode buffer (resized if needed). Avoids per-chunk allocation.
-let decodeBuffer: Float32Array | null = null;
 
 export interface StreamingResult {
   current: InferenceResult;          // Latest single-chunk result
@@ -43,49 +40,13 @@ let windowCount = 0;
 let callback: StreamingCallback | null = null;
 let emitterSubscription: { remove: () => void } | null = null;
 
-// ── Decode base64 PCM to Float32Array (reuses buffer, inline int16 LE) ──
-function decodeBase64PCM(base64: string, sampleCount: number): Float32Array {
-  // Decode base64 to byte array
-  const binaryString = atob(base64);
-  const byteLen = binaryString.length;
-  const bytes = new Uint8Array(byteLen);
-  for (let i = 0; i < byteLen; i++) bytes[i] = binaryString.charCodeAt(i);
-
-  // Reuse output buffer when possible (no GC churn between chunks)
-  if (decodeBuffer === null || decodeBuffer.length < sampleCount) {
-    decodeBuffer = new Float32Array(sampleCount);
-  }
-  const signal = decodeBuffer.subarray(0, sampleCount);
-
-  // Inline Int16 LE → Float32 conversion (avoids DataView method call per sample)
-  const maxSamples = Math.min(sampleCount, Math.floor(byteLen / 2));
-  for (let i = 0; i < maxSamples; i++) {
-    const lo = bytes[i * 2];
-    const hi = bytes[i * 2 + 1];
-    // Sign-extend 16-bit little-endian
-    const s16 = ((hi << 8) | lo) << 16 >> 16;
-    signal[i] = s16 / 32768.0;
-  }
-  // Zero-pad any trailing samples
-  for (let i = maxSamples; i < sampleCount; i++) signal[i] = 0;
-
-  return signal;
-}
-
 // ── Process a single audio chunk ────────────────────────────────────────
-function processChunk(audioData: string, sampleCount: number, source: string, timestamp: number) {
+function processChunk(audioData: string, source: string, timestamp: number) {
   try {
-    const signal = decodeBase64PCM(audioData, sampleCount);
+    const signal = decodeBase64PCM(audioData);
 
-    // Check if signal has enough energy to analyze
-    let energy = 0;
-    for (let i = 0; i < signal.length; i++) energy += signal[i] * signal[i];
-    energy /= signal.length;
-
-    if (energy < 1e-8) {
-      // Silent chunk — skip analysis
-      return;
-    }
+    // Silent chunk — skip analysis
+    if (isSilent(signal)) return;
 
     // Feature extraction + inference
     const features = extractFeatureVector(signal);
@@ -133,6 +94,20 @@ export function isStreamingSupported(): boolean {
   return Platform.OS === 'android' && AudioCaptureModule != null;
 }
 
+/** Records one 3-second chunk of raw samples for a single scan. */
+export function captureChunk(): Promise<Float32Array> {
+  const emitter = new NativeEventEmitter(AudioCaptureModule);
+  return captureOne(
+    {
+      start: () => AudioCaptureModule.startCapture(),
+      stop: () => AudioCaptureModule.stopCapture(),
+      onChunk: (listener) => emitter.addListener('onAudioChunk', (data) => listener(data.audioData)),
+      inUse: () => callback !== null,
+    },
+    10_000,
+  );
+}
+
 export async function startStreaming(onResult: StreamingCallback): Promise<string> {
   if (!isStreamingSupported()) {
     throw new Error('Streaming audio capture not supported on this platform');
@@ -148,7 +123,6 @@ export async function startStreaming(onResult: StreamingCallback): Promise<strin
   emitterSubscription = emitter.addListener('onAudioChunk', (data: any) => {
     processChunk(
       data.audioData,
-      data.sampleCount,
       data.source ?? 'unknown',
       data.timestamp ?? Date.now(),
     );

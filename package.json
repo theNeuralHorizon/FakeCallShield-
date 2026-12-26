@@ -7,7 +7,7 @@
     "android": "expo run:android",
     "ios": "expo run:ios",
     "build": "eas build",
-    "test": "tsx --test tests/engine.test.ts",
+    "test": "tsx --test --experimental-test-module-mocks tests/*.test.ts",
     "typecheck": "tsc --noEmit"
   },
   "dependencies": {

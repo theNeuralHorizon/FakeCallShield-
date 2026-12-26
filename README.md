@@ -4,6 +4,10 @@
 
 > **Status: experimental.** On voices it never heard, the detector caught 80% of synthetic clips and wrongly flagged 9% of real people speaking languages new to it. With phone-like damage it caught only about half. Treat a warning as a hint, and never treat "authentic" as proof. See [Measured results](#measured-results).
 
+<img src="docs/scan.png" width="300" alt="The Detect screen after a scan: a red ring reading 99% spoofed, with the three sound features that differed most from human speech">
+
+*A synthetic voice played into the scan, running in a browser.*
+
 ---
 
 ## What It Does
@@ -76,7 +80,7 @@ The previous model caught many fakes only because it flagged nearly everyone.
 
 **Not tested:** real phone calls, the Android app on a device, commercial voice services such as ElevenLabs, and studio-quality recordings of real people. Speakers may repeat within a set, so real error rates can differ.
 
-`npm test` checks that the shipped engine still gives its recorded scores on three generated sounds. It catches accidental changes. It does not measure accuracy.
+`npm test` checks that the shipped engine still gives its recorded scores on three generated sounds, that only decoded audio reaches it, and that scan history is kept correctly. It catches accidental changes. It does not measure accuracy.
 
 Repeat the test on your own recordings (16 kHz mono WAV, 3 seconds or longer):
 
@@ -133,6 +137,7 @@ FakeCallShield/
 │   ├── mfcc.ts                   # 104-feature extraction (TypeScript)
 │   ├── inference.ts              # MLP forward pass + feature-derived reasons
 │   ├── pipeline.ts               # Record → extract → classify pipeline
+│   ├── pcm.ts                    # Recorded bytes → samples
 │   ├── streamingPipeline.ts      # Real-time streaming analysis
 │   ├── contacts.ts               # Contact loading + phone number matching
 │   ├── callScreening.ts          # Native call screening bridge
@@ -177,7 +182,7 @@ FakeCallShield/
 
 ### Prerequisites
 
-- Node.js 18+
+- Node.js 18+ (22 for `npm test`)
 - Python 3.10+ (for ML training)
 - Android Studio with SDK 35
 - Physical Android device (not emulator — needs real audio)
@@ -210,17 +215,26 @@ These voices and recordings have their own licenses, and some may not allow comm
 
 `ml/run_pipeline.py` is the older pipeline. It also overwrites `assets/model_weights.json`, with a model that has the problems described in [pull request 2](https://github.com/theNeuralHorizon/FakeCallShield-/pull/2).
 
-### 3. Build for Android
+### 3. Try It in a Browser
 
 ```bash
-npx expo prebuild --clean
+npx expo start --web
+```
+
+The voice scan and its history work with your computer's microphone. Call screening, live analysis and contacts need Android.
+
+### 4. Build for Android
+
+```bash
 cd android
 ./gradlew assembleDebug
 ```
 
+Do not run `npx expo prebuild --clean`. It recreates the `android/` folder and deletes the Kotlin code for call screening and recording.
+
 Or open the `android/` folder in Android Studio and click Run.
 
-### 4. Run on Device
+### 5. Run on Device
 
 ```bash
 npx expo run:android

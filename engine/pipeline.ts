@@ -2,9 +2,12 @@
 // Orchestrates: mic recording → WAV parse → feature extraction → inference
 // All processing on-device. Zero network calls.
 
+import { Platform } from 'react-native';
 import { Audio } from 'expo-av';
 import { extractFeatureVector } from './mfcc';
 import { runInference, InferenceResult } from './inference';
+import { isSilent, parseWav } from './pcm';
+import { captureChunk, isStreamingSupported } from './streamingPipeline';
 
 const SAMPLE_RATE  = 16000;
 const DURATION_SEC = 3;
@@ -30,36 +33,58 @@ export interface PipelineResult extends InferenceResult {
   nFeatures:  number;
 }
 
-// ─── WAV header parser ─────────────────────────────────────────────────────
-function parseWav(buffer: ArrayBuffer): Float32Array {
-  const view        = new DataView(buffer);
-  // Find "data" chunk (skip RIFF header search)
-  let dataOffset = 44;  // standard WAV header
-  // Try to find "data" marker more robustly
-  for (let i = 0; i < Math.min(8192, buffer.byteLength - 4); i++) {
-    if (view.getUint8(i)     === 0x64 &&   // 'd'
-        view.getUint8(i + 1) === 0x61 &&   // 'a'
-        view.getUint8(i + 2) === 0x74 &&   // 't'
-        view.getUint8(i + 3) === 0x61) {   // 'a'
-      dataOffset = i + 8;
-      break;
-    }
-  }
-  const nSamples = Math.floor((buffer.byteLength - dataOffset) / 2);
-  const signal   = new Float32Array(nSamples);
-  for (let i = 0; i < nSamples; i++) {
-    const s    = view.getInt16(dataOffset + i * 2, /*littleEndian=*/true);
-    signal[i]  = s / 32768.0;
-  }
-  return signal;
-}
-
 // ─── Trim or zero-pad to target length ────────────────────────────────────
 function trimOrPad(signal: Float32Array, targetLen: number): Float32Array {
   if (signal.length >= targetLen) return signal.subarray(0, targetLen);
   const padded = new Float32Array(targetLen); // initialised to 0
   padded.set(signal);
   return padded;
+}
+
+// ─── Record 3 seconds as raw samples ──────────────────────────────────────
+async function recordSamples(): Promise<Float32Array> {
+  // expo-av cannot write WAV on Android, only compressed formats, so the scan
+  // uses the same native recorder as live analysis.
+  if (Platform.OS === 'android') {
+    if (!isStreamingSupported())
+      throw new Error('This build has no audio recorder. Build it from the android/ folder in the repo.');
+    return captureChunk();
+  }
+
+  const recording = new Audio.Recording();
+  await recording.prepareToRecordAsync({
+    // Required by the type, never used: Android returned above.
+    android: {
+      extension:    '.m4a',
+      outputFormat: Audio.AndroidOutputFormat.MPEG_4,
+      audioEncoder: Audio.AndroidAudioEncoder.AAC,
+    },
+    ios: {
+      extension:           '.wav',
+      outputFormat:        Audio.IOSOutputFormat.LINEARPCM,
+      audioQuality:        Audio.IOSAudioQuality.HIGH,
+      sampleRate:          SAMPLE_RATE,
+      numberOfChannels:    1,
+      bitRate:             256000,
+      bitDepthHint:        16,
+      linearPCMBitDepth:   16,
+      linearPCMIsBigEndian: false,
+      linearPCMIsFloat:    false,
+    },
+    web: { mimeType: 'audio/webm', bitsPerSecond: 128000 },
+  });
+  await recording.startAsync();
+  await new Promise(r => setTimeout(r, DURATION_SEC * 1000));
+  await recording.stopAndUnloadAsync();
+
+  const response = await fetch(recording.getURI()!);
+  const buffer   = await response.arrayBuffer();
+  if (Platform.OS === 'web') {
+    // Browsers record compressed audio. This decodes it and converts the rate.
+    const decoder = new OfflineAudioContext(1, TARGET_LEN, SAMPLE_RATE);
+    return (await decoder.decodeAudioData(buffer)).getChannelData(0);
+  }
+  return parseWav(buffer, SAMPLE_RATE);
 }
 
 // ─── Main pipeline function ────────────────────────────────────────────────
@@ -83,53 +108,25 @@ export async function recordAndAnalyze(
     staysActiveInBackground: false,
   });
 
-  // 3. Record
+  // 3. Record, with progress ticks
   emit('recording', 0.05, `Recording ${DURATION_SEC}s of audio…`);
-  const recording = new Audio.Recording();
-  await recording.prepareToRecordAsync({
-    android: {
-      extension:     '.wav',
-      outputFormat:  Audio.AndroidOutputFormat.DEFAULT,
-      audioEncoder:  Audio.AndroidAudioEncoder.DEFAULT,
-      sampleRate:    SAMPLE_RATE,
-      numberOfChannels: 1,
-      bitRate:       256000,
-    },
-    ios: {
-      extension:           '.wav',
-      outputFormat:        Audio.IOSOutputFormat.LINEARPCM,
-      audioQuality:        Audio.IOSAudioQuality.HIGH,
-      sampleRate:          SAMPLE_RATE,
-      numberOfChannels:    1,
-      bitRate:             256000,
-      bitDepthHint:        16,
-      linearPCMBitDepth:   16,
-      linearPCMIsBigEndian: false,
-      linearPCMIsFloat:    false,
-    },
-    web: { mimeType: 'audio/webm', bitsPerSecond: 128000 },
-  });
-
-  await recording.startAsync();
-
-  // Progress ticks during recording
+  const recordingSince = Date.now();
   const tickInterval = setInterval(() => {
-    const elapsed  = (Date.now() - t0) / 1000;
+    const elapsed  = (Date.now() - recordingSince) / 1000;
     const progress = Math.min(0.05 + (elapsed / DURATION_SEC) * 0.70, 0.75);
-    emit('recording', progress, `Analyzing voice… ${Math.ceil(DURATION_SEC - elapsed)}s`);
+    emit('recording', progress, `Analyzing voice… ${Math.max(0, Math.ceil(DURATION_SEC - elapsed))}s`);
   }, 100);
+  let rawSig: Float32Array;
+  try {
+    rawSig = await recordSamples();
+  } finally {
+    clearInterval(tickInterval);
+  }
 
-  await new Promise(r => setTimeout(r, DURATION_SEC * 1000));
-  clearInterval(tickInterval);
-
-  await recording.stopAndUnloadAsync();
+  // 4. Silence is not a voice, so it gets no verdict
+  if (isSilent(rawSig))
+    throw new Error('No sound was recorded. Check that the microphone is not muted.');
   emit('processing', 0.78, 'Extracting voice features…');
-
-  // 4. Read PCM
-  const uri      = recording.getURI()!;
-  const response = await fetch(uri);
-  const buffer   = await response.arrayBuffer();
-  const rawSig   = parseWav(buffer);
   const signal   = trimOrPad(rawSig, TARGET_LEN);
 
   emit('processing', 0.85, 'Running neural network…');

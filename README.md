@@ -76,6 +76,8 @@ The previous model caught many fakes only because it flagged nearly everyone.
 
 **Not tested:** real phone calls, the Android app on a device, commercial voice services such as ElevenLabs, and studio-quality recordings of real people. Speakers may repeat within a set, so real error rates can differ.
 
+`npm test` checks that the shipped engine still gives its recorded scores on three generated sounds. It catches accidental changes. It does not measure accuracy.
+
 Repeat the test on your own recordings (16 kHz mono WAV, 3 seconds or longer):
 
 ```bash

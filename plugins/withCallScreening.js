@@ -44,6 +44,7 @@ function addCallScreeningService(config) {
     const requiredPermissions = [
       'android.permission.READ_CONTACTS',
       'android.permission.READ_PHONE_STATE',
+      'android.permission.POST_NOTIFICATIONS',
     ];
 
     for (const perm of requiredPermissions) {

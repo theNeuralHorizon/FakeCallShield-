@@ -2,7 +2,7 @@
 import React, { useState, useEffect } from 'react';
 import {
   View, Text, StyleSheet, ScrollView, Switch,
-  TouchableOpacity, Modal, Dimensions,
+  TouchableOpacity, Modal, Dimensions, AppState,
 } from 'react-native';
 import { LinearGradient } from 'expo-linear-gradient';
 import Slider from '@react-native-community/slider';
@@ -14,6 +14,8 @@ import {
   isCallScreeningSupported,
   requestCallScreeningRole,
   getScreeningStatus,
+  canShowWarnings,
+  allowWarnings,
 } from '../../engine/callScreening';
 
 const { width: SW } = Dimensions.get('window');
@@ -61,7 +63,16 @@ export default function SettingsScreen() {
   const { monitoringEnabled, setMonitoringEnabled } = useCallEventsStore();
   const [privacyVisible, setPrivacyVisible] = useState(false);
   const [screeningStatus, setScreeningStatus] = useState<string>('unknown');
+  const [warningsAllowed, setWarningsAllowed] = useState(false);
   const modelInfo = getModelInfo();
+
+  // The answer can change in Android's settings, so ask again on every return.
+  useEffect(() => {
+    const check = () => { canShowWarnings().then(setWarningsAllowed); };
+    check();
+    const subscription = AppState.addEventListener('change', s => { if (s === 'active') check(); });
+    return () => subscription.remove();
+  }, []);
 
   useEffect(() => {
     if (isCallScreeningSupported()) {
@@ -184,6 +195,23 @@ export default function SettingsScreen() {
                 : 'Unknown'}
             </Text>
           </View>
+          {isCallScreeningSupported() && (
+            <>
+              <View style={styles.divider} />
+              <TouchableOpacity
+                style={styles.infoRow}
+                disabled={warningsAllowed}
+                onPress={() => allowWarnings().then(setWarningsAllowed)}
+              >
+                <Text style={styles.infoLabel}>Warn When App Is Closed</Text>
+                <Text style={[styles.infoValue, {
+                  color: warningsAllowed ? theme.colors.real : theme.colors.warning,
+                }]}>
+                  {warningsAllowed ? 'Allowed' : 'Tap to Allow'}
+                </Text>
+              </TouchableOpacity>
+            </>
+          )}
           <View style={styles.divider} />
           <View style={styles.infoRow}>
             <Text style={styles.infoLabel}>STIR/SHAKEN</Text>
@@ -306,6 +334,7 @@ export default function SettingsScreen() {
                 • Microphone: Required to record audio for voice analysis.{'\n'}
                 • Contacts: Used to identify trusted contacts for spoofing detection.{'\n'}
                 • Phone State: Required for call screening functionality.{'\n'}
+                • Notifications: Used to warn about spoofed calls when the app is closed.{'\n'}
                 All data is processed on-device and never transmitted.{'\n\n'}
 
                 <Text style={styles.modalBold}>8. Contact{'\n'}</Text>

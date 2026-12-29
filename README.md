@@ -18,7 +18,7 @@ FakeCallShield is an Android application that detects fake, spoofed, and AI-gene
 
 - **Call Screening** — Intercepts incoming calls via Android CallScreeningService and verifies caller identity through STIR/SHAKEN carrier-level attestation
 - **AI Voice Detection** — Analyzes speech using 154 features and a small neural network to classify audio as human or AI-generated
-- **Contact Protection** — Mark trusted contacts; get instant full-screen alerts when someone spoofs their number
+- **Contact Protection** — Mark trusted contacts; get a full-screen alert, or a notification when the app is closed, if the carrier says a call from their number is spoofed
 - **Live Analysis** — Continuous voice analysis during active calls using a 3-second sliding window with rolling confidence
 - **Zero Network** — No internet, no cloud, no analytics, no data collection. Ever.
 
@@ -94,6 +94,7 @@ npx tsx scripts/evaluate.ts --real path/to/human --fake path/to/synthetic
 - Checks **STIR/SHAKEN** attestation (carrier-level caller verification)
 - Matches caller ID against your trusted contacts list
 - Risk score from attestation (40%), contact match (30%) and time of day (15%). The other 15% is reserved for the voice score, which is not connected yet
+- A trusted number that fails the carrier check also gets an Android notification, so the warning does not need the app to be open. Carriers that send no check result give no warning
 - Must respond within 5 seconds — all processing is local and fast
 
 ### Real-Time Streaming
@@ -252,6 +253,7 @@ npx expo run:android
 | `READ_PHONE_STATE` | Call screening functionality |
 | `READ_CALL_LOG` | Call history for pattern analysis |
 | `VIBRATE` | Haptic alerts on fake call detection |
+| `POST_NOTIFICATIONS` | Warn about a spoofed call when the app is closed |
 
 All permissions are used locally. No data is transmitted.
 

@@ -1,269 +1,142 @@
-# FakeCallShield — Complete Technical Summary
+# FakeCallShield: technical summary
 
-> The model sections below describe the earlier ASVspoof model (network plus random forest, threshold 0.186). It has been replaced. The current model and its measured results are in the [README](README.md#neural-network).
+How the app works inside, which choices were made, and what is still missing. For what it does, how to run it and the full test results, start with the [README](README.md).
 
-## 1. What It Does
+> **Status: experimental.** Nothing here has been tested on a phone or on a real call.
 
-FakeCallShield is an Android application that detects fake, spoofed, and AI-generated phone calls entirely on-device. When someone calls you pretending to be a trusted contact (using caller ID spoofing) or using an AI-generated voice (deepfake), the app flags the call in real time. No audio, metadata, or call data ever leaves your phone.
+## 1. The problem
 
-## 2. The Problem It Solves
+Scammers fake the number a call comes from, and synthetic voices can imitate people. A list of known spam numbers does not help when the number belongs to someone you trust. FakeCallShield looks at two other signals, both on the phone itself:
 
-Phone scams are evolving. Fraudsters now:
-- **Spoof caller IDs** to impersonate your bank, family, or boss
-- **Use AI voice cloning** (ElevenLabs, Google TTS, etc.) to sound like someone you know
-- **Bypass traditional spam filters** because the number appears legitimate
+- **The carrier's check of the caller's number** (STIR/SHAKEN), compared with contacts you marked as trusted.
+- **The sound of the voice**, scored by a small neural network.
 
-Existing solutions (Truecaller, carrier spam filters) only check against known spam databases. They cannot detect a NEW spoofed number or AI-generated speech. FakeCallShield fills this gap with on-device ML voice analysis + carrier-level STIR/SHAKEN verification.
+## 2. Tech stack
 
-## 3. Tech Stack
+| Layer | Technology | Why |
+|---|---|---|
+| App | React Native 0.76, Expo SDK 52, TypeScript | One codebase for the screens and the voice engine |
+| Navigation | Expo Router 4 | Routes follow the files in `app/` |
+| Call screening and recording | Kotlin (`CallScreeningService`, `AudioRecord`) | Android offers these only to native code |
+| Voice engine | Plain TypeScript | No TensorFlow or ONNX dependency, and training can run the same code |
+| Training | Python, scikit-learn | The network is small enough to train without a GPU |
+| State and storage | Zustand, AsyncStorage | Settings and history stay on the device |
 
-| Layer | Technology | Why This Choice |
-|-------|-----------|----------------|
-| **App Framework** | React Native 0.76 + Expo SDK 52 | Cross-platform capability, rich ecosystem, fast iteration |
-| **Language (App)** | TypeScript | Type safety, better refactoring, catches bugs at compile time |
-| **Language (Native)** | Kotlin | Required for Android CallScreeningService, modern Android standard |
-| **ML Inference (On-Device)** | Pure TypeScript MLP + Random Forest | No TensorFlow Lite dependency, <5MB model, <25ms inference |
-| **ML Training** | PyTorch (GPU) + scikit-learn (CPU) | PyTorch for MLP with CUDA on RTX 5060, sklearn for Random Forest |
-| **Training Dataset** | ASVspoof 2019 LA (HuggingFace) | Gold standard for voice spoofing detection, 121K samples, 19 attack types |
-| **State Management** | Zustand + AsyncStorage | Lightweight, no boilerplate, persistent storage |
-| **Audio Recording** | expo-av + Native AudioRecord | expo-av for manual scans, native AudioRecord for in-call streaming |
-| **Call Screening** | Android CallScreeningService | OS-level call interception with STIR/SHAKEN access |
-| **Contact Integration** | expo-contacts | Read device contacts for trusted contact matching |
-| **Navigation** | Expo Router v4 | File-based routing, typed routes |
-| **UI** | Custom dark theme with Animated API | No UI library dependency, full control over design |
+## 3. How it works
 
-## 4. Architecture
-
-### 4.1 Manual Voice Scan Flow
+### Voice scan
 
 ```
-User taps SCAN
-  -> expo-av records 3s audio
-  -> WAV parsed to Float32Array
-  -> preEmphasis (cached, runs once)
-  -> extractMFCC (sparse Mel filterbank, cached DCT)
-  -> extractSpectral (flux, ZCR, RMS on Hamming-windowed frames)
-  -> extractCQCC (sparse CQ filterbank, cached DCT)
-  -> computeJitter/Shimmer/HNR (autocorrelation-based F0 estimation)
-  -> computeGroupDelay (STFT phase derivative)
-  -> computeModulationSpectrum (1 shared FFT across 3 sub-bands)
-  -> 154-dimensional feature vector
-  -> StandardScaler normalization (z-score with training stats)
-  -> MLP forward pass (154->256->128->64->1, ReLU, dropout-trained)
-  -> Random Forest (50 trees, max depth 10)
-  -> Ensemble: 0.5 x MLP + 0.5 x RF -> P(fake)
-  -> Temperature scaling (T=1.407)
-  -> Calibrated threshold (0.186) -> REAL or FAKE label
-  -> Feature-derived explanation (actual measured values)
-  -> Result displayed with risk level, confidence, latency
+Tap SCAN
+  -> record 3 seconds at 16 kHz
+       Android: native AudioRecord. iOS: expo-av WAV. Browser: decoded recording
+  -> stop with an error if the recording is silent
+  -> 154 features                 engine/mfcc.ts
+  -> scale with training statistics
+  -> network 154 -> 384 -> 1      engine/inference.ts
+  -> divide by the temperature (2.22), sigmoid -> P(fake)
+  -> compare with the threshold (50%, adjustable in Settings)
+  -> verdict, risk level and up to three features that explain it
 ```
 
-### 4.2 Real-Time Streaming Flow (During Calls)
+### Live analysis (Android)
+
+The native recorder tries `VOICE_CALL`, then `VOICE_DOWNLINK`, then the microphone, and sends 3-second pieces to the same engine. The screen shows the average of the last five results. Android reserves the first two sources for system apps, so a normal install should end up on the microphone and hear the other person only through the speaker.
+
+### Incoming calls (Android 10 and later)
 
 ```
-Native AudioCaptureModule starts recording
-  (VOICE_CALL -> VOICE_DOWNLINK -> MIC fallback)
-  -> 3-second PCM chunks streamed via NativeEventEmitter
-  -> Base64 decode to Float32Array (reusable buffer)
-  -> Same feature extraction + inference pipeline
-  -> Rolling window of 5 predictions -> smoothed confidence
-  -> UI updates every 3 seconds with live P(fake) score
-  -> If P(fake) > threshold -> alert user
+FakeCallScreeningService.onScreenCall()
+  -> read the number and the carrier's result: PASSED, FAILED or NOT_VERIFIED
+  -> look the number up in the trusted contacts
+  -> tell the app, then let the call ring
+  -> engine/riskScoring.ts gives a score, a level and the reasons
+  -> SPOOFED or HIGH: full-screen warning
 ```
 
-### 4.3 Incoming Call Screening Flow
+The app never blocks a call. The score is a weighted sum of carrier check (40%), contact match (30%), time of day (15%) and voice (15%). One rule overrides it: a trusted contact whose carrier check failed is always SPOOFED. That is the only case that opens the full-screen warning today. A trusted contact without a carrier result is rated MEDIUM.
 
-```
-Incoming call
-  -> Android invokes FakeCallScreeningService.onScreenCall()
-  -> Extract phone number from call details
-  -> Check STIR/SHAKEN attestation (PASSED/FAILED/NOT_VERIFIED)
-  -> Match against trusted contacts in SharedPreferences
-  -> Multi-signal risk scoring:
-      - STIR/SHAKEN attestation (40% weight)
-      - Contact match + attestation combo (30%)
-      - Call timing anomaly (15%)
-      - Voice ML score if available (15%)
-  -> Broadcast result to React Native via LocalBroadcastManager
-  -> If SPOOFED -> full-screen SpoofAlert overlay + haptic feedback
-  -> respondToCall() within 5-second Android timeout
-```
+## 4. Voice model
 
-## 5. ML Pipeline
+### Features (154)
 
-### 5.1 Feature Engineering (154 dimensions)
+| Group | Count | What it measures |
+|---|---|---|
+| MFCC, delta, delta-delta | 78 | Shape of the voice spectrum and how it changes |
+| Spectral | 12 | Centroid, spread, flux, rolloff, zero crossings, loudness |
+| Jitter, shimmer | 6 | Small irregularities in pitch and loudness |
+| Harmonic-to-noise ratio | 1 | Tone compared with breath and noise |
+| Pitch contour | 4 | Range, variation and movement of the pitch |
+| Phase continuity, spectral smoothness | 3 | Traces some speech generators leave |
+| CQCC | 40 | Spectrum with finer detail at low frequencies |
+| Group delay | 4 | Phase across frequencies |
+| Modulation spectrum | 6 | How loudness moves in three frequency bands |
 
-| Feature Group | Count | What It Measures |
-|--------------|-------|-----------------|
-| MFCC (mean+std) | 26 | Spectral envelope shape (how voice resonates) |
-| Delta MFCC | 26 | Velocity of spectral changes over time |
-| Delta-Delta MFCC | 26 | Acceleration of spectral changes |
-| Spectral features | 12 | Centroid, spread, flux, rolloff, ZCR, RMS |
-| CQCC (mean+std) | 40 | Constant-Q cepstral coefficients (better low-frequency resolution) |
-| Pitch jitter | 3 | Local jitter, RAP, PPQ5 -- micro-irregularities in pitch period |
-| Amplitude shimmer | 3 | APQ3, APQ5, local shimmer -- micro-variations in amplitude |
-| Harmonic-to-noise ratio | 1 | Ratio of harmonic energy to noise energy |
-| F0 contour stats | 4 | Pitch range, std, rate of change dynamics |
-| Phase continuity | 2 | Inter-frame phase variance (vocoders disrupt phase) |
-| Spectral smoothness | 1 | Inverse of spectral derivative variance |
-| Group delay | 4 | Phase derivative statistics |
-| Modulation spectrum | 6 | 3 sub-band envelope analysis (human speech has ~4Hz syllabic modulation) |
+### Training
 
-### 5.2 Model Architecture
+- 6,655 recordings: people speaking 33 languages, and synthetic voices from several engines. Each is used as recorded and again with random echo, noise, tone changes and a phone-like channel.
+- One hidden layer. Three networks of 128 units, trained from different seeds, are averaged into one of 384 (59,905 parameters, 0.6 MB as JSON).
+- Features come from the app's own `engine/mfcc.ts`, so training and the app cannot disagree.
+- The threshold comes from cross-validation that holds out whole voice engines and whole languages. It is set so that 5% of real clips are flagged.
+- Code: `ml/build_clips.py`, `scripts/extractFeatures.ts` and `ml/train_real.py`. Commands are in the [README](README.md#2-train-the-ml-model).
 
-**MLP (PyTorch-trained, exported to TypeScript):**
-- Input: 154 features
-- Hidden: 256 -> BatchNorm -> ReLU -> Dropout(0.3) -> 128 -> BatchNorm -> ReLU -> Dropout(0.3) -> 64 -> BatchNorm -> ReLU -> Dropout(0.3)
-- Output: 1 (sigmoid -> P(fake))
-- 81,793 parameters
-- Trained with: Adam optimizer, class-weighted BCE loss, ReduceLROnPlateau, early stopping (patience=10)
+### Results
 
-**Random Forest (scikit-learn):**
-- 50 trees, max depth 10, class-weighted
-- Exported as JSON tree structure for TypeScript traversal
+On voices from sources never used in training, it caught 398 of 498 synthetic clips (80%). It wrongly flagged 49 of 540 real people speaking languages new to it (9%). With simulated phone damage it caught about half of the fakes. The [README](README.md#measured-results) has every test set and the weak spots.
 
-**Ensemble:**
-- P(fake) = 0.5 x MLP + 0.5 x RF
-- Temperature scaling: calibrated_logit = logit / T where T=1.407
+Extracting the features takes about 0.2 to 0.3 seconds per 3-second clip on one server core, and the network itself under 1 ms. Neither was timed on a phone.
 
-### 5.3 Training Pipeline
+### The model before this one
 
-1. **Data**: ASVspoof 2019 LA from HuggingFace -- real human voices + spoofed voices across 19 attack types
-2. **Balancing**: Downsample real to match fake count (1:1), augment fake class +50%
-3. **Augmentation**: Telephone codec (300-3400Hz bandpass), noise at 4 tiers, speed perturbation, room reverb, random gain
-4. **Feature extraction**: 154 features per sample, parallelized across all CPU cores
-5. **Training**: MLP on GPU (RTX 5060 CUDA), RF on all CPU cores, hard example mining
-6. **Calibration**: ROC-based threshold via Youden's J, temperature scaling via NLL minimization
-7. **Evaluation**: Accuracy, precision, recall, F1, ROC-AUC, EER, min-DCF
+Until December 2026 the app shipped a network and a random forest trained on ASVspoof 2019, with a reported accuracy of 96.3%. On recordings from other sources it flagged 498 of 540 real people as fake. A good score on data like the training set said nothing about other microphones and languages. That is why the current tests hold out whole sources. `ml/run_pipeline.py` still contains the old pipeline.
 
-### 5.4 Training Results
+## 5. Choices
 
-| Metric | Value |
-|--------|-------|
-| Ensemble accuracy | 96.3% |
-| Fake recall | 94.5% |
-| Fake precision | 87.4% |
-| ROC-AUC | 93.5% |
-| EER | 14.9% |
-| Optimal threshold | 0.186 |
-| Inference latency | <25ms on phone |
-| Model size | 3.9MB (JSON) |
-
-## 6. Performance Optimizations
-
-| Optimization | Speedup |
+| Alternative | Why not |
 |---|---|
-| Sparse Mel/CQ filterbanks (skip zero weights) | ~3-5x |
-| Cached DCT matrices | ~2x |
-| Pre-emphasis cached (was called 5x per scan) | ~5x |
-| Shared Hamming window constant | ~3x |
-| Modulation spectrum: 1 shared FFT across 3 bands | ~2x |
-| Welford single-pass mean+std aggregation | ~4x |
-| In-place ReLU + ping-pong MLP buffers | ~2x |
-| Reusable Base64 decode buffer | ~2x |
-| Circular prediction buffer (no .shift()) | cleaner |
+| Large speech models such as Wav2Vec2 | Hundreds of megabytes, and harder to explain a verdict. May well detect more. Not tried here |
+| TensorFlow Lite | A native dependency for a network that is two matrix multiplications |
+| Kotlin only | The screens and engine could not be tried in a browser |
+| iOS call screening | Apple's call directory takes fixed number lists and gives apps no access to a live call |
 
-**Combined: ~20-30x faster than initial implementation**
+## 6. Faults found, and what fixed them
 
-## 7. Alternatives Considered
-
-### Framework Alternatives
-
-| Alternative | Why Not Used | Trade-off |
+| Fault | Effect | Fix |
 |---|---|---|
-| Native Android (Kotlin only) | Full CallScreeningService control | Loses cross-platform, slower UI development |
-| Flutter | Good performance | Expo ecosystem richer for audio/contacts |
-| PWA / Web app | No native audio access | Not viable for this use case |
+| Trained and tested on one dataset | Nearly every real person was flagged | Many sources, whole sources held out |
+| Scan read a compressed recording as raw sound | 10 of 10 synthetic clips were called authentic | Record raw samples, or decode first |
+| Python and TypeScript computed features differently | The model saw numbers it was not trained on | Training runs the app's own code |
+| WAV reader searched only the first 100 bytes | iOS recordings start later, so it read padding as sound | Follow the file format to where the sound starts |
+| `AudioRecord.read()` waits for 3 seconds of sound | The stop button seemed dead | Stop the recorder first |
 
-### ML Alternatives
+## 7. Privacy
 
-| Alternative | Why Not Used | Trade-off |
-|---|---|---|
-| Wav2Vec2 / HuBERT | 95M params, 360MB, needs GPU on phone | Too large for on-device |
-| TensorFlow Lite | Industry standard | Adds ~5MB dependency, JNI overhead |
-| Deep learning on raw audio | End-to-end, no feature engineering | Needs GPU on phone, not interpretable |
-| GMM | Classic, lightweight | Lower accuracy than MLP+RF ensemble |
+- The code makes no network requests. The one `fetch` call opens the recording that was just made on the device.
+- The Android build still declares the `INTERNET` permission, and nobody has recorded its network traffic to confirm the point above.
+- Scan and call history, settings and trusted contacts are stored on the device. History can be deleted in the app.
+- On Android the sound stays in memory. On iOS the recorder writes a temporary file, which the app does not delete itself.
 
-### Dataset Alternatives
+## 8. Known gaps
 
-| Alternative | Why Not Used | Trade-off |
-|---|---|---|
-| LibriSeVoc | Only 6 vocoders, self-vocoding | ASVspoof has 19 attack types |
-| Synthetic data only | Fast to generate | 100% accuracy = model learned artificial patterns |
-| In-the-Wild dataset | More realistic | Harder to get labels |
+- **Trusted contacts are forgotten when the app restarts.** At start the app sends the screening service an empty list, and the real one follows only once the Contacts tab is opened.
+- **Warnings need the app to be running.** The screening service reports only to the open app. If the app is closed, the call rings with no warning.
+- **The voice score does not reach the call score.** Its 15% is always zero.
+- **Phone-like sound** is where the detector is weakest, and phone calls are what the app is for.
+- **Not tested:** real calls, an Android device, commercial voice services such as ElevenLabs.
 
-## 8. Issues Faced
+## 9. Questions and answers
 
-### Critical Issues
+**How often is it wrong about a real person?**
+In our tests, 9% of the time for languages it had not heard, and 1 of 400 for English recorded across rooms. Some groups did worse: 17 of 60 Danish speakers were flagged. The slider in Settings trades false alarms against missed fakes.
 
-1. **parseWav 100-byte search limit** -- iOS WAV files have FLLR padding at byte ~4096. Parser searched only 100 bytes, read garbage as PCM, always classified as REAL. Fix: Expanded search to 8192 bytes.
+**Does it catch voice systems it has never heard?**
+Every engine in the test set was new to it. It caught between 67% and 90% of their clips. Voices converted from a real person's recording may slip through.
 
-2. **Spectral flux hardcoded to 0** -- Third element of spectral features was always zero. Scaler trained on real values would corrupt inference. Fix: Implemented proper frame-to-frame power difference RMS.
+**How is this different from Truecaller?**
+Truecaller mainly identifies numbers. This looks at the carrier's check and the voice, so the two can be used together.
 
-3. **ZCR/RMS on raw frames instead of Hamming-windowed** -- Python training applied window first; TypeScript didn't. Doubled expected RMS. Fix: Apply Hamming window before computing both.
+**What if someone plays a recording of a real person?**
+It is not designed to notice that.
 
-4. **Spectral smoothness: sum-of-squares vs true variance** -- Python used np.var() (subtracts mean). TypeScript computed mean of squares (doesn't). Fix: Compute true variance.
-
-5. **Threshold mismatch** -- Model's optimal threshold was 0.186 but app used hardcoded 0.5. Any P(fake) between 0.186-0.5 was incorrectly labeled REAL. Fix: Read calibrated threshold from model_weights.json.
-
-6. **Dataset class imbalance** -- Initial training kept all real (14:1 ratio), model learned to always say REAL. Fix: Downsample real to match fake, class-weighted loss.
-
-7. **Out of memory on full ASVspoof** -- 71K eval samples x 48K floats = 12.7GB. Fix: Cap dev/eval at 5-10K, single-threaded extraction.
-
-8. **RTX 5060 (Blackwell sm_120) not supported by PyTorch stable** -- Fix: PyTorch nightly cu128.
-
-9. **Stop button didn't stop live analysis** -- AudioRecord.read() blocks for 3 seconds. Fix: Call recorder.stop() from stopCapture() to unblock pending read.
-
-10. **CQCC filterbank rebuilt every frame** -- 7.4M wasted ops per scan. Fix: Precompute sparse filterbank at module load.
-
-## 9. Privacy Architecture
-
-| Principle | Implementation |
-|---|---|
-| Zero data collection | No analytics, crash reporting, or usage tracking |
-| Zero network requests | Fully offline, verified with network profiler |
-| Zero cloud dependencies | No API calls, no Firebase, no third-party SDKs |
-| Audio never stored | Processed in memory, only label saved |
-| Contact data local | Stored in AsyncStorage/SharedPreferences only |
-| Model embedded in APK | model_weights.json baked into build |
-| Open source | Full code available for verification |
-
-## 10. Potential Jury Questions & Answers
-
-### Technical
-
-**Q: Why not use a deep learning model on raw audio?**
-A: Deep models (Wav2Vec2) achieve 1-3% EER but need 360MB and GPU on phone. Our 154-feature ensemble achieves 14.9% EER with 3.9MB and <25ms inference in pure TypeScript. Trade-off: accuracy for deployability.
-
-**Q: How do you handle channel mismatch (clean training vs phone codec)?**
-A: Telephony augmentation during training -- 30% of samples processed through AMR-NB bandpass, noise injection, reverb, speed perturbation. Active research challenge.
-
-**Q: What about new AI voice systems the model hasn't seen?**
-A: ASVspoof eval set contains 13 unseen attack types (A07-A19). Our model is tested against these. For truly novel systems, retraining needed.
-
-**Q: Why TypeScript for ML inference?**
-A: No JNI bridge overhead, no native dependency, MLP is just matrix multiply -- runs in ~2ms. Bottleneck was feature extraction (FFT), not the model.
-
-**Q: Can the app capture the other person's voice during a call?**
-A: AudioSource.VOICE_CALL/VOICE_DOWNLINK need system permission not available to third-party apps. Falls back to MIC -- works with speakerphone.
-
-**Q: What's the false positive rate?**
-A: 87.4% precision at calibrated threshold -- ~12.6% false positives. Adjustable via sensitivity slider.
-
-**Q: How does the ensemble combine MLP and RF?**
-A: Simple average. MLP captures smooth non-linear boundaries; RF captures sharp threshold rules. Errors are uncorrelated, ensemble outperforms either alone by 2-4%.
-
-### Product/Business
-
-**Q: How is this different from Truecaller?**
-A: Truecaller checks numbers against a spam database. We analyze actual voice audio and carrier verification. Complementary -- Truecaller handles spam, we handle spoofing and deepfakes.
-
-**Q: What about iOS?**
-A: iOS CallKit only supports static blocklists. Manual scan would work, but automatic screening is not possible due to Apple platform restrictions.
-
-**Q: What if someone plays a recording of a real person?**
-A: Replay attacks need additional features (room acoustics, pop noise). Our model is trained on Logical Access attacks (TTS/voice conversion). Replay detection is future work.
-
----
-
-*Built for protecting users from phone scams while preserving complete privacy. All processing on-device. Zero data transmitted. Ever.*
+**Why does the app explain its verdict with features?**
+It lists the measurements that differ most from the average human recording in the training data. They are clues, not the network's actual reasoning.

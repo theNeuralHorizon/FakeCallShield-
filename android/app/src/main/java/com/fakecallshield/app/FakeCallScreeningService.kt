@@ -1,5 +1,9 @@
 package com.fakecallshield.app
 
+import android.app.Notification
+import android.app.NotificationChannel
+import android.app.NotificationManager
+import android.app.PendingIntent
 import android.content.Context
 import android.content.Intent
 import android.os.Build
@@ -14,6 +18,8 @@ class FakeCallScreeningService : CallScreeningService() {
         private const val TAG = "FakeCallScreening"
         const val PREFS_NAME = "fakecall_screening"
         const val KEY_TRUSTED_NUMBERS = "trusted_numbers"
+        const val KEY_MONITORING = "monitoring_enabled"
+        const val WARNING_CHANNEL = "spoofed_calls"
         const val ACTION_CALL_SCREENED = "com.fakecallshield.CALL_SCREENED"
         const val EXTRA_PHONE_NUMBER = "phone_number"
         const val EXTRA_CONTACT_NAME = "contact_name"
@@ -29,10 +35,13 @@ class FakeCallScreeningService : CallScreeningService() {
             val phoneNumber = callDetails.handle?.schemeSpecificPart ?: ""
             if (phoneNumber.isEmpty()) { respondAllow(callDetails); return }
 
+            val prefs = getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+            // Android keeps calling this service after monitoring is switched off in the app.
+            if (!prefs.getBoolean(KEY_MONITORING, true)) { respondAllow(callDetails); return }
+
             val normalized = normalizeNumber(phoneNumber)
             val verificationStatus = getVerificationStatus(callDetails)
 
-            val prefs = getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
             val trustedSet = prefs.getStringSet(KEY_TRUSTED_NUMBERS, emptySet()) ?: emptySet()
             val contactNameMap = loadContactNameMap(prefs)
 
@@ -53,11 +62,36 @@ class FakeCallScreeningService : CallScreeningService() {
                 putExtra(EXTRA_TIMESTAMP, System.currentTimeMillis())
             }
             LocalBroadcastManager.getInstance(this).sendBroadcast(intent)
+            if (riskLevel == "SPOOFED") warn(phoneNumber, contactName)
             respondAllow(callDetails)
         } catch (e: Exception) {
             Log.e(TAG, "Error screening call", e)
             respondAllow(callDetails)
         }
+    }
+
+    // The broadcast above only reaches a running app, so the warning must not depend on it.
+    private fun warn(phoneNumber: String, contactName: String?) {
+        // Carriers' check results exist from Android 11, so this never skips a real warning.
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.O) return
+        val manager = getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
+        manager.createNotificationChannel(NotificationChannel(
+            WARNING_CHANNEL, "Spoofed call warnings", NotificationManager.IMPORTANCE_HIGH))
+        val name = if (contactName.isNullOrBlank()) "a trusted contact" else contactName
+        val text = "The carrier could not confirm that $phoneNumber is really calling. " +
+            "Hang up and call $name back yourself."
+        val openApp = packageManager.getLaunchIntentForPackage(packageName)?.let {
+            PendingIntent.getActivity(this, 0, it, PendingIntent.FLAG_IMMUTABLE)
+        }
+        // One notification per number: a repeated call replaces its own warning only.
+        manager.notify(phoneNumber, 1, Notification.Builder(this, WARNING_CHANNEL)
+            .setSmallIcon(android.R.drawable.stat_sys_warning)
+            .setContentTitle("This may not be $name")
+            .setContentText(text)
+            .setStyle(Notification.BigTextStyle().bigText(text))
+            .setContentIntent(openApp)
+            .setAutoCancel(true)
+            .build())
     }
 
     private fun getVerificationStatus(callDetails: Call.Details): String {

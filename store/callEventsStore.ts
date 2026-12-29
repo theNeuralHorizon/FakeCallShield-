@@ -4,6 +4,7 @@
 import { create } from 'zustand';
 import AsyncStorage from '@react-native-async-storage/async-storage';
 import type { RiskLevel, Recommendation } from '../engine/riskScoring';
+import { syncMonitoringToNative } from '../engine/callScreening';
 
 const EVENTS_KEY = '@fakecall_call_events';
 const MONITORING_KEY = '@fakecall_monitoring';
@@ -58,6 +59,7 @@ export const useCallEventsStore = create<CallEventsState>((set, get) => ({
         monitoringEnabled: monitoringRaw === 'true',
         loading: false,
       });
+      syncMonitoringToNative(monitoringRaw === 'true');
     } catch {
       set({ loading: false });
     }
@@ -83,6 +85,7 @@ export const useCallEventsStore = create<CallEventsState>((set, get) => ({
 
   setMonitoringEnabled: async (enabled: boolean) => {
     set({ monitoringEnabled: enabled });
+    syncMonitoringToNative(enabled);
     await AsyncStorage.setItem(MONITORING_KEY, enabled.toString());
   },
 

@@ -1,5 +1,6 @@
 package com.fakecallshield.app
 
+import android.app.NotificationManager
 import android.app.role.RoleManager
 import android.content.BroadcastReceiver
 import android.content.Context
@@ -57,6 +58,24 @@ class CallScreeningModule(reactContext: ReactApplicationContext) :
             editor.putString("trusted_names_json", jsonBuilder.toString())
             editor.apply()
         } catch (e: Exception) { Log.e(TAG, "Error syncing contacts", e) }
+    }
+
+    @ReactMethod
+    fun setMonitoring(enabled: Boolean) {
+        reactApplicationContext.getSharedPreferences(FakeCallScreeningService.PREFS_NAME, Context.MODE_PRIVATE)
+            .edit().putBoolean(FakeCallScreeningService.KEY_MONITORING, enabled).apply()
+    }
+
+    // False when the user blocked the app's notifications or only the spoofed call warnings.
+    @ReactMethod
+    fun canShowWarnings(promise: Promise) {
+        try {
+            val manager = reactApplicationContext.getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
+            val channelOn = Build.VERSION.SDK_INT < Build.VERSION_CODES.O ||
+                manager.getNotificationChannel(FakeCallScreeningService.WARNING_CHANNEL)
+                    ?.importance != NotificationManager.IMPORTANCE_NONE
+            promise.resolve(manager.areNotificationsEnabled() && channelOn)
+        } catch (e: Exception) { promise.resolve(false) }
     }
 
     @ReactMethod

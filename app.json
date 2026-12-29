@@ -11,7 +11,7 @@
     },
     "android": {
       "adaptiveIcon": { "backgroundColor": "#0A0E1A" },
-      "permissions": ["RECORD_AUDIO", "READ_CALL_LOG", "VIBRATE", "READ_CONTACTS", "READ_PHONE_STATE"],
+      "permissions": ["RECORD_AUDIO", "READ_CALL_LOG", "VIBRATE", "READ_CONTACTS", "READ_PHONE_STATE", "POST_NOTIFICATIONS"],
       "package": "com.fakecallshield.app"
     },
     "ios": {

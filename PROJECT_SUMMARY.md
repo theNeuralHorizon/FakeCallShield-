@@ -118,7 +118,6 @@ Until December 2026 the app shipped a network and a random forest trained on ASV
 
 ## 8. Known gaps
 
-- **Trusted contacts are forgotten when the app restarts.** At start the app sends the screening service an empty list, and the real one follows only once the Contacts tab is opened.
 - **Warnings need the app to be running.** The screening service reports only to the open app. If the app is closed, the call rings with no warning.
 - **The voice score does not reach the call score.** Its 15% is always zero.
 - **Phone-like sound** is where the detector is weakest, and phone calls are what the app is for.

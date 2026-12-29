@@ -45,7 +45,7 @@ export function normalizePhoneNumber(raw: string): string {
 // Maps normalized phone number → AppContact for O(1) lookups during call screening
 let contactsByNumber = new Map<string, AppContact>();
 let allContacts: AppContact[] = [];
-let trustedIds = new Set<string>();
+let trustedIds: Set<string> | undefined; // read from storage once, then kept here
 
 export interface ContactLookupResult {
   matched: boolean;
@@ -54,11 +54,13 @@ export interface ContactLookupResult {
 
 // ── Load trusted contact IDs from storage ───────────────────────────────────
 async function loadTrustedIds(): Promise<Set<string>> {
-  try {
+  // A failed read must not look like "nobody is trusted": that would be sent on
+  // to the screening service.
+  if (!trustedIds) {
     const raw = await AsyncStorage.getItem(TRUSTED_KEY);
-    if (raw) return new Set(JSON.parse(raw));
-  } catch {}
-  return new Set();
+    trustedIds ??= new Set<string>(raw ? JSON.parse(raw) : []);
+  }
+  return trustedIds;
 }
 
 async function saveTrustedIds(ids: Set<string>): Promise<void> {
@@ -66,8 +68,10 @@ async function saveTrustedIds(ids: Set<string>): Promise<void> {
 }
 
 // ── Load all contacts from device ───────────────────────────────────────────
-export async function loadAllContacts(): Promise<AppContact[]> {
-  const { status } = await Contacts.requestPermissionsAsync();
+export async function loadAllContacts(askPermission = true): Promise<AppContact[]> {
+  const { status } = askPermission
+    ? await Contacts.requestPermissionsAsync()
+    : await Contacts.getPermissionsAsync();
   if (status !== 'granted') {
     throw new Error('Contacts permission denied');
   }
@@ -77,7 +81,7 @@ export async function loadAllContacts(): Promise<AppContact[]> {
     sort: Contacts.SortTypes.FirstName,
   });
 
-  trustedIds = await loadTrustedIds();
+  const trusted = await loadTrustedIds();
   contactsByNumber.clear();
 
   allContacts = data
@@ -91,7 +95,7 @@ export async function loadAllContacts(): Promise<AppContact[]> {
         name: c.name ?? 'Unknown',
         phoneNumbers: rawNumbers,
         normalizedNumbers: normalized,
-        isTrusted: trustedIds.has(c.id),
+        isTrusted: trusted.has(c.id),
       };
       // Index by all normalized numbers
       for (const num of normalized) {
@@ -124,12 +128,13 @@ export function lookupPhoneNumber(phoneNumber: string): ContactLookupResult {
 
 // ── Trusted contact management ──────────────────────────────────────────────
 export async function setContactTrusted(contactId: string, trusted: boolean): Promise<void> {
+  const ids = await loadTrustedIds();
   if (trusted) {
-    trustedIds.add(contactId);
+    ids.add(contactId);
   } else {
-    trustedIds.delete(contactId);
+    ids.delete(contactId);
   }
-  await saveTrustedIds(trustedIds);
+  await saveTrustedIds(ids);
 
   // Update in-memory contacts
   for (const c of allContacts) {
@@ -156,5 +161,5 @@ export function getContactCount(): number {
 }
 
 export function getTrustedCount(): number {
-  return trustedIds.size;
+  return trustedIds?.size ?? 0;
 }

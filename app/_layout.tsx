@@ -7,7 +7,6 @@ import { useCallEventsStore, type CallScreenEvent } from '../store/callEventsSto
 import { useContactsStore } from '../store/contactsStore';
 import {
   subscribeToCallEvents,
-  syncTrustedContactsToNative,
   isCallScreeningSupported,
 } from '../engine/callScreening';
 import { calculateRiskScore, type VerificationStatus } from '../engine/riskScoring';
@@ -19,7 +18,7 @@ export default function RootLayout() {
   const loadEvents = useCallEventsStore(s => s.load);
   const addEvent = useCallEventsStore(s => s.addEvent);
   const monitoringEnabled = useCallEventsStore(s => s.monitoringEnabled);
-  const contacts = useContactsStore(s => s.contacts);
+  const loadContacts = useContactsStore(s => s.loadContacts);
 
   const [spoofAlertVisible, setSpoofAlertVisible] = useState(false);
   const [spoofEvent, setSpoofEvent] = useState<CallScreenEvent | null>(null);
@@ -28,21 +27,10 @@ export default function RootLayout() {
   useEffect(() => {
     loadSettings();
     loadEvents();
+    // Refreshes the numbers the screening service knows. Only the Contacts tab
+    // asks for permission.
+    if (isCallScreeningSupported()) loadContacts(false);
   }, []);
-
-  // Sync trusted contacts to native whenever contacts change
-  useEffect(() => {
-    if (!isCallScreeningSupported()) return;
-    const trusted = contacts.filter(c => c.isTrusted);
-    const phoneNumbers = trusted.flatMap(c => c.normalizedNumbers);
-    const nameMap: Record<string, string> = {};
-    for (const c of trusted) {
-      for (const num of c.normalizedNumbers) {
-        nameMap[num] = c.name;
-      }
-    }
-    syncTrustedContactsToNative(phoneNumbers, nameMap);
-  }, [contacts]);
 
   // Subscribe to native call screening events
   useEffect(() => {

@@ -116,7 +116,7 @@ export default function ContactsScreen() {
           <Text style={styles.headerLabel}>TRUSTED</Text>
           <Text style={styles.headerTitle}>CONTACTS</Text>
         </View>
-        <PermissionBanner onRequest={loadContacts} />
+        <PermissionBanner onRequest={() => loadContacts()} />
       </View>
     );
   }

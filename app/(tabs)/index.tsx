@@ -2,12 +2,13 @@
 import React, { useState, useEffect, useRef, useCallback } from 'react';
 import {
   View, Text, TouchableOpacity, StyleSheet, ScrollView,
-  Animated, Dimensions, Vibration, Platform,
+  Animated, Dimensions, Platform,
 } from 'react-native';
 import { LinearGradient } from 'expo-linear-gradient';
 import * as Haptics from 'expo-haptics';
 import { theme } from '../../constants/theme';
 import { recordAndAnalyze, PipelinePhase, PipelineResult } from '../../engine/pipeline';
+import { warnOfFake } from '../../engine/warning';
 import { useHistory } from '../../hooks/useHistory';
 import { useSettingsStore } from '../../store/settingsStore';
 import { useCallEventsStore, type CallScreenEvent } from '../../store/callEventsStore';
@@ -291,6 +292,7 @@ export default function DetectScreen() {
   const [screeningActive, setScreeningActive] = useState(false);
   const [streamingResult, setStreamingResult] = useState<StreamingResult | null>(null);
   const [isStreaming, setIsStreaming] = useState(false);
+  const [streamingError, setStreamingError] = useState('');
   const autoRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const running = useRef(false);
 
@@ -322,10 +324,7 @@ export default function DetectScreen() {
       await addRecord(finalResult);
 
       if (finalResult.label === 'FAKE') {
-        if (hapticFeedback) {
-          Haptics.notificationAsync(Haptics.NotificationFeedbackType.Error);
-          if (Platform.OS === 'android') Vibration.vibrate([0, 300, 100, 300]);
-        }
+        warnOfFake([0, 300, 100, 300]);
       } else {
         if (hapticFeedback)
           Haptics.notificationAsync(Haptics.NotificationFeedbackType.Success);
@@ -373,11 +372,12 @@ export default function DetectScreen() {
       setIsStreaming(false);
       setStreamingResult(null);
     } else {
+      setStreamingError('');
       try {
         await startStreaming((result) => setStreamingResult(result));
         setIsStreaming(true);
       } catch (e: any) {
-        console.warn('Failed to start streaming:', e.message);
+        setStreamingError(e.message ?? 'Unknown error');
       }
     }
   }, [isStreaming]);
@@ -519,6 +519,13 @@ export default function DetectScreen() {
 
               <Text style={styles.reasonText}>{streamingResult.current.reason}</Text>
             </LinearGradient>
+          </View>
+        )}
+
+        {/* Live analysis did not start */}
+        {streamingError !== '' && (
+          <View style={styles.errorCard} accessibilityRole="alert">
+            <Text style={styles.errorText}>⚠ Live analysis did not start. {streamingError}</Text>
           </View>
         )}
 
